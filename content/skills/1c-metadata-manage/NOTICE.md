@@ -8,13 +8,13 @@ and travels with every copy of this skill, including installed ones
 ## Nikolay-Shirokov/cc-1c-skills
 
 - Upstream: <https://github.com/Nikolay-Shirokov/cc-1c-skills>
-- Pinned commit: `ecd289fe11733028d87b55284ea9fb5feff8f513`
+- Pinned commit: `29a3a9e46c6ecaa6d2d2baf4c00b8a7dc511a89e` (2026-11-26)
 - Licence: MIT
 
 Vendored under `tools/`, with local modifications documented in each file's
 header and in `docs/`:
 
-**Six hardened metadata Python entry points, all vendored from the pinned commit above.**
+**Hardened metadata Python entry points, all vendored from the pinned commit above.**
 Each was taken from that immutable commit, not from a moving `HEAD`, and each
 carries its downstream deltas in its own file header:
 
@@ -25,48 +25,71 @@ carries its downstream deltas in its own file header:
   any component of the chain is refused before the first mutation), a
   transactional mutation path whose quarantine is discarded only after every
   payload is verifiably back or the transaction has committed, and
-  byte-preserving `ChildObjects` editing. Upstream base: v1.4.
+  byte-preserving `ChildObjects` editing. Upstream did not change this file between
+  `2e75b0f` and `4fc37e1` (v1.11). From upstream only the reference check of
+  93d9511a is taken — full-reference matching
+  (the old `Form.<Name>` tail match blanked other objects' and `CommonForm` slots)
+  and a scan of the rest of the configuration — plus case-insensitive parameter
+  names; cleaning foreign references is the separate `-CleanReferences` switch
+  inside the same transaction, where upstream's `-Force` does it implicitly.
 - `tools/1c-template-manage/scripts/remove-template.py` — Python runtime of
-  `template-remove`. Downstream deltas: the same local hardening
-  `remove-template.ps1` carries on top of upstream v1.3 — preflight parse (the
-  root XML is parsed, planned and rendered before anything is deleted), a
-  refusal when the template is not registered in `ChildObjects`, an atomic
-  root-XML write through a temporary file, and the `-DryRun` / `-Force` safety
-  gate (upstream deletes unconditionally and accepts neither flag). Pinned by
-  `tools/tests/python-ports-regression.py`. Upstream base: v1.3.
+  `template-remove`, same version as its `.ps1` peer (v1.9). Downstream deltas: the
+  hardening the vendored `remove-template.ps1` also carries over the canonical
+  `cc-1c-skills` script (preflight parse, so a parse failure cannot leave a
+  half-removed tree; a refusal when the template is not registered in
+  `ChildObjects`; an atomic root-XML write through a temporary file; the `-DryRun` /
+  `-Force` safety gate — the canonical script deletes unconditionally and accepts
+  neither flag), plus the shared vendor-support guard
+  (`tools/_shared/support_guard.py`), which the `.ps1` does not have. Pinned by
+  `tools/tests/python-ports-regression.py`.
 - `tools/1c-form-compile/scripts/form-compile.py` — Python runtime of
-  `form-compile`. Downstream deltas: one event normalizer for all three DSL
-  spellings (`events`, `on` + `handlers`, standalone `handlers`), an explicit
-  non-zero refusal when two spellings are given at once or an event name is
-  unknown, and the corrected `OnEditEnd` → `ПриОкончанииРедактирования` suffix
-  (upstream spells the key `OnEndEdit`, so the auto-name fell through);
-  from-object document choice forms get `ChoiceMode`, the document item preset
-  writes `AutoTime` / `UsePostingMode` / `RepostOnWrite`, `Description` is bound
-  only when `DescriptionLength > 0`, form-property enum values are a closed set,
-  and a missing `Configuration.xml` is reported instead of assuming 2.17.
+  `form-compile`, synced at `4fc37e1` (v1.244). Downstream deltas: one event
+  normalizer for all three DSL spellings (`events`, `on` + `handlers`, standalone
+  `handlers`), an explicit non-zero refusal when two spellings are given at once
+  or when a `handlers` key is absent from `on`. An event the element does not
+  have is upstream's report: an error on an 8.3 form (the form is not written)
+  and a warning on 8.5. `.dev.env` support guard, fail closed; from-object
+  document choice forms get `ChoiceMode`, the document item preset writes
+  `AutoTime` / `UsePostingMode` / `RepostOnWrite` (also when the preset file is
+  absent) in Configurator order, `Description` is bound only when
+  `DescriptionLength > 0`, and a missing `Configuration.xml` is reported instead
+  of assuming 2.17. `null` inside an `events` object is an error (a convention
+  name is a list; unbind is `form-edit` only). The handler suffixes (`OnEditEnd` →
+  `ПриОкончанииРедактирования`, `Selection` → `Выбор`, `DragEnd` →
+  `ОкончаниеПеретаскивания`) and the closed form-property enum sets are upstream's
+  since the event catalog (052ee035) and the XSD enum normalization (7c1a3318).
 - `tools/1c-form-scaffold/scripts/form-add.py` — Python runtime of `form-add`,
   the managed-form scaffolder. Downstream deltas: `.dev.env` support guard via
   `tools/_common/dev_env.py`, and XML escaping of the user-supplied `-FormName` /
   `-Synonym` in the generated descriptor (upstream interpolates them verbatim, so
   an ordinary `A & B` produced a descriptor no parser accepts); `-FormName` must be
-  a 1C identifier, and an information register's object form names its
-  `RecordManager` main attribute `Запись`.
-- `tools/1c-meta-edit/scripts/meta-edit.py` — Python runtime of `meta-edit`.
-  Downstream deltas: `add-form` is refused before any mutation and redirected to
-  `form-add`, in every key spelling the dispatcher itself accepts and across the
-  whole definition; the auto-validator is resolved under the downstream directory name
-  (`1c-meta-validate`), its absence is a refusal raised *before* the edit is
-  written, `-NoValidate` is the single explicit opt-out, and the validator's
-  exit code propagates instead of being discarded.
+  a 1C identifier. Synced at `4fc37e1` (v1.35); the information register's record
+  form with main attribute `Запись` is upstream's now (`-Purpose Record`, the
+  register's primary form).
+- `tools/1c-meta-edit/scripts/meta-edit.py` — Python runtime of `meta-edit`,
+  upstream base v1.77 (`4fc37e1`). Downstream deltas: `add-form` and
+  `add-template` are refused before any mutation (exit 2) and redirected to
+  `form-add` / `add-template`, in every key spelling the dispatcher itself
+  accepts and across the whole definition; the auto-validator is resolved under
+  the downstream directory names (`1c-meta-validate`, and for an external data
+  processor or report the Python `1c-epf-validate/scripts/epf-validate.py` run
+  under the same interpreter, no PowerShell host needed), a missing validator is
+  a refusal raised *before* the edit is written, `-NoValidate` is the single
+  explicit opt-out, and the validator's exit code propagates instead of being
+  discarded; the support guard reads `.dev.env` `SUPPORT_GUARD` first and fails
+  closed on an unreadable support state.
 - `tools/1c-meta-validate/scripts/meta-validate.py` — Python runtime of
-  `meta-validate`. Downstream deltas: checks 6a–6d — a `ChildObjects/Form`
-  registration must be a scalar reference (6a), it must resolve to
-  `Forms/<Name>.xml` on disk (6b), that descriptor must parse as XML (6c), and the
-  name it declares must be the name that was registered (6d); versions equal to
-  `Configuration.xml` (1e, 6e), required and exactly named GeneratedTypes (2),
-  default-form references and roles (6f), `Description` / `Code` bindings (6g, 6h),
-  case-insensitive cross-kind name uniqueness (8), information-register forbidden
-  properties (12) and export-folder type names (16a).
+  `meta-validate`, upstream base v1.48 (`29a3a9e`). Downstream deltas, the same in
+  both runtimes: checks 6a–6d — a `ChildObjects/Form` registration must be a
+  scalar reference (6a), it must resolve to `Forms/<Name>.xml` on disk (6b), that
+  descriptor must parse as XML (6c), and the name it declares must be the name
+  that was registered (6d); required and exactly named GeneratedTypes (2);
+  default-form roles (6f, on top of upstream check 20); `Description` / `Code`
+  bindings (6g, 6h); case-insensitive name uniqueness shared by attributes,
+  tabular sections, dimensions, resources, addressing attributes and accounting
+  flags (8); information-register forbidden properties (12) and export-folder
+  type names (16a). Format versions follow upstream check 24; the former local
+  1e / 6e are retired.
 - `tools/_common/dev_env.py` — not upstream code: the Python peer of the local
   `DevEnv.ps1`, so both runtimes read project parameters from `.dev.env`.
 - `tools/_common/MetadataAddress.py` and `tools/_common/Invoke-1CEdit.py` —
@@ -75,9 +98,18 @@ carries its downstream deltas in its own file header:
   Linux / macOS install for every tool that ships a `.py` runtime.
 
 The other `.py` files under `tools/` are maintained in this repository at the
-versions of their `.ps1` peers; twenty of them go through the local support guard
-(`tools/_shared/support_guard.py`). These also carry the XML-layout fix the
-PowerShell writers have:
+versions of their `.ps1` peers. The shared support guard
+(`tools/_shared/support_guard.py`) protects the entry points that import it;
+`form-add.py` and `form-compile.py` keep their own inline copies with the
+canonical `.v8-project.json` (`editingAllowedCheck`) fallback, so a guard answer
+is not transferable between tools. `form-edit.py` is a full v1.60 port of its
+`.ps1` peer (bullet below). The shared guard
+treats an existing `ParentConfigurations.bin` that cannot be read or parsed as an
+unknown state: `SUPPORT_GUARD=deny` refuses before the write, `warn` prints an
+explicit warning and continues, `off` proceeds deliberately; the read-only status
+reports `состояние поддержки не определено: <reason>` instead of claiming no
+support, while a file of 32 bytes or less still means vendor support was removed.
+These also carry the XML-layout fix the PowerShell writers have:
 
 - `cf-edit.py`, `cfe-borrow.py`, `subsystem-compile.py`, `subsystem-edit.py`,
   `interface-edit.py`, `form-edit.py`, `add-help.py`, `add-template.py` — keep the
@@ -86,13 +118,32 @@ PowerShell writers have:
   to LF on parsing and serialises an inserted CR as `&#13;`). Shared helper: `tools/_shared/xml_eol.py`, not upstream code.
   `add-template.py` also accepts the object's XML path in `-ObjectName`, as the
   downstream `add-template.ps1` does.
-- `form-compile.py` (above) — registering a compiled form in its object keeps the
-  object file's line endings.
-- `form-edit.py` — local additions: `removeElements` / `removeCommands` remove form
-  elements and commands by name, refusing a removal that would leave a reference
-  behind (Python only — `form-edit.ps1` is unchanged upstream code and has no
-  removal); a new element `Events` section goes before the element's `ChildItems`,
-  as `form-edit.ps1` does.
+- `form-edit.py` — a full **v1.60** Python port of `form-edit.ps1` v1.60. Element
+  output goes through the private sibling
+  `tools/1c-form-edit/scripts/_form_emit_bridge.py`, which drives the Python
+  emitters of `form-compile.py` (neither canonical file is modified) with a
+  snapshot/restore of the compiler globals, a `deepcopy` of the definition,
+  ids/names seeded from the current `Form.xml`, and the same tag-order / enum
+  post-processing — so element subtrees are byte-identical with `form-compile`
+  (`tools/tests/form-emit-bridge-parity.py`). Attributes, commands, parameters,
+  the form sections (properties, conditional appearance, command interface,
+  excluded commands), events with `Module.bsl` handler stubs, module renames and
+  extension forms live in the same entry point. Local additions kept:
+  `removeElements` / `removeCommands` are a compatibility spelling of the
+  canonical `remove` operations (same plan check, nothing written on refusal),
+  and a new element `Events` section goes before the element's `ChildItems`, as
+  `form-edit.ps1` does.
+  Four private siblings sit in the same directory, and their provenance differs:
+  `_form_emit_bridge.py` and `_form_bsl.py` are **ported canonical logic**
+  (the emitter bridge, and the BSL scanner/outline of `Get-BslScan` /
+  `Get-ModuleOutline`); `_form_events_catalog.py` is the event catalog **copied
+  once** from `form-edit.ps1`, with a static drift test that re-reads the frozen
+  PowerShell source; `_form_write_tx.py` is **local-only** (the bounded two-file
+  transaction for `Form.xml` and `Form/Module.bsl` — staged replace, restore on
+  failure, `.recover` artifact when the restore itself fails; bounded, not
+  crash-atomic). Coverage is pinned by `tools/tests/form-edit-*.py` plus the
+  shared guard and decompile suites; it does not certify a PowerShell host or a
+  live platform run.
 - `cf-edit.py`, `interface-edit.py`, `subsystem-compile.py`, `subsystem-edit.py` —
   auto-validation calls the sibling validator. The PowerShell peers look for
   `../../<validator>/scripts/<validator>.ps1`, which does not exist in this layout,
@@ -104,6 +155,13 @@ skill, which is derived from the same project.
 All of them are pinned by `tools/tests/python-ports-regression.py` (an LF and a
 CRLF run per tool).
 
+`tools/1c-form-decompile/scripts/form-decompile.py` — Python port of the vendored
+`form-decompile.ps1` v0.160 (listed with the PowerShell tool scripts below). It
+produces the same draft DSL JSON without a PowerShell host and keeps the canon's
+fail-fast inputs (missing file 1, a root other than `<Form>` 2, an unsupported
+Ring-3 construct 3). The **draft** caveat stands: roundtrip is not guaranteed.
+Contract checks: `tools/tests/form-decompile-python-regression.py`.
+
 **Four local web ports**, derived from the existing vendored PowerShell
 publication layout rather than copied from upstream Python:
 
@@ -113,15 +171,70 @@ publication layout rather than copied from upstream Python:
 - `tools/1c-web-ops/scripts/web-unpublish.py` — preview and guarded removal.
 - `tools/1c-web-ops/scripts/web_common.py` — shared local implementation:
   standalone Apache, loopback binding, no downloads, path/ownership checks and
-  rollback on failed publication updates. Runtime differences are documented
-  in `docs/web-manage.md`; offline checks are in
-  `tools/tests/web-python-regression.py` in the ruleset source.
+  rollback on failed publication updates; since 2026-11-01 it also publishes
+  extension web services (`<ws publishExtensionsByDefault>`) and anchors a
+  relative `-InfoBasePath` at the `.dev.env` root, as the PowerShell scripts do.
+  Runtime differences are documented in `docs/web-manage.md`; offline checks are
+  in `tools/tests/web-python-regression.py` (and, for the PowerShell scripts,
+  `tools/tests/web-ops-regression.ps1`) in the ruleset source.
 
-The pin above is not to be advanced without re-running
+Python peers of the commands added by the `4a8f523` upstream sync are vendored and maintained in this
+repository as well. Five are parity-tested ports — `tools/tests/python-ports-regression.py` compares both
+runtimes when a PowerShell host is available and skips that comparison under `--python-only`, which is how
+the acceptance run executed. Those five are `hygiene-check.py`, `db-cfe-admin.py`, `role-edit.py`,
+`v8-xsd-fetch.py`, `meta-decompile.py` (canonical v0.71; its header carries the PS-derived attribution, the
+static audit mapped every implemented key and branch, and all 38 metadata types are parsed — an auxiliary
+file that cannot be parsed is a refusal, never a silent empty draft). No live PowerShell host or 1C platform
+run is claimed. Two peers are narrower than
+their `.ps1` and say so in their own header — never a claim of the full `.ps1` contract:
+
+- `tools/1c-cfe-manage/scripts/cfe-transfer.py` — port of `cfe-transfer.ps1` v1.61: `-Mode check` over
+  object metadata, BSL modules and form changes, and `-Mode transfer` for own objects of every supported
+  kind and the own children of borrowed owners (the registration shape follows the source — inline stays
+  inline, a scalar reference stays scalar). The write is one staged transaction with a best-effort
+  rollback: every written target is restored from a backup on a caught failure, and backups are retained
+  when a restore itself fails — not a crash-atomic journal. One local diagnostic differs: an explicitly
+  selected adopted child is reported as MANUAL instead of the `.ps1`'s "no entry"; both write nothing. No
+  PowerShell-host run and no live 1C platform run are claimed. Private helpers: `_cfe_transfer_*.py` in the
+  same directory; scope — `docs/cfe-manage.md`.
+- `tools/1c-mxl-render/scripts/mxl-render.py` — **not** a port of the GDI+ renderer: an own approximate
+  backend (SVG + a preinstalled headless Chrome/Chromium) with browser text metrics, so the PNG is a sketch
+  and visual parity with the Windows output is not verified.
+
+Their shared attribution base is unchanged: the vendored commands keep the original MIT text and wording of
+this notice. The upstream pin is not to be advanced without re-running
 `tools/tests/python-ports-regression.py` and re-recording the deltas here.
 
 - the PowerShell tool scripts under `tools/` synced from the same upstream
-  (per-tool versions and local changes: `docs/*.md`, section "Upstream sync").
+  (per-tool versions and local changes: `docs/CHANGELOG.md`, section "Upstream
+  sync 2026-11-27 (29a3a9e)"), including `tools/1c-cfe-manage/scripts/cfe-transfer.ps1`
+  (`cfe-transfer` v1.61, adapted to `.dev.env` `SUPPORT_GUARD` / `NEW_OBJECT_POSITION`,
+  fail-closed `ParentConfigurations.bin`, downstream `1c-*` sibling validator paths and
+  cross-platform `pwsh`), `tools/1c-meta-decompile/scripts/meta-decompile.ps1`
+  (`meta-decompile` v0.71) and `tools/1c-form-decompile/scripts/form-decompile.ps1`
+  (`form-decompile` v0.160), and the tools first vendored at `2e75b0f`:
+  `tools/1c-role-edit/` (`role-edit`), `tools/1c-db-ops/scripts/db-cfe-admin.ps1`
+  (`db-cfe-admin`) and `tools/1c-v8-xsd-fetch/` (`v8-xsd-fetch`). Copies of
+  shared functions across these scripts are held together by
+  `tools/tests/vendored-drift.ps1` in the ruleset source.
+- local PowerShell-only deltas of 2026-11-08 (carrying extension changes onto a
+  new vendor dump of format 2.21), each also described in the file's header:
+  `tools/1c-meta-edit/scripts/meta-edit.ps1` — operation `import-attribute`
+  (`-SourceFile`, native `<Attribute>` with its uuid, refusals before the write,
+  byte-level no-op on a repeat, original bytes restored when the validator
+  fails); `tools/1c-form-scaffold/scripts/form-add.ps1` — switch
+  `-RegisterExisting` (registration of a ready form only);
+  `tools/1c-form-edit/scripts/form-edit.ps1` and
+  `tools/1c-form-compile/scripts/form-compile.ps1` — the `input` key
+  `autoEditMode` (`<AutoEditMode>`, `Emit-Input` / `Emit-Element` changed in both
+  copies, `AutoEditMode` added to their `InputField` child order). The Python
+  runtimes `meta-edit.py`, `form-add.py` and `form-compile.py` do not have these
+  deltas yet.
+- local delta of 2026-11-16, also described in the file's header:
+  `tools/1c-mxl-decompile/scripts/mxl-decompile.ps1` — without `-OutputPath`
+  stdout carries only the JSON; the two statistics lines are printed only
+  together with `-OutputPath` (upstream prints them with `Write-Host` after the
+  JSON in both modes, and under `powershell.exe -File` they reach stdout).
 
 `tools/1c-db-ops/scripts/db-create.py` (upstream v1.10), `db-load-dt.py` (upstream v1.12),
 `db-load-xml.py` (upstream v1.19) and `db-update.py` (upstream v1.13) carry a local delta,
@@ -145,10 +258,38 @@ recursively, under `Commands/` and in the root `Ext/`, and ends with the files n
 interpreted (`[UNCLASSIFIED]`). Mode B is unchanged apart from the module search. Pinned by
 `tools/tests/extension-tools-regression.py` in the ruleset source.
 
+`tools/1c-cfe-manage/scripts/cfe-borrow.py` (canonical `cfe-borrow.ps1` v1.63) is a bounded
+functional port: its functional branches are mapped to canonical ranges and covered by
+`tools/tests/cfe-borrow-upstream-regression.py` (synthetic fixtures only — no PowerShell host,
+no 1C platform, no network), so the attribution above applies and no platform-verified parity is
+claimed. The public command line is the canon's seven business switches (`-ExtensionPath`,
+`-ConfigPath`, `-Object`, `-BorrowMainAttribute`, `-Module`, `-Check`, `-Actualize`) plus the
+parser's own `-h/--help`; the render-only and rebuild modes of the canon are **not** command-line
+switches here — they are internal API switches of `borrow_internal(..., render_only=, rebuild=)` and
+are not advertised. The module map covers the 22 metadata kinds of the canon: an unknown `-Module` name is refused, while a metadata type that has no modules simply does not acquire one. Accepted deviations,
+all reported rather than hidden: the act-report text follows the canon's status semantics
+(info / optional / applied) but is not byte-identical; a **newly generated** XML file is written in
+the export style (UTF-8 BOM + CRLF), while an **existing** file keeps its own BOM and line endings; a
+plain borrow never overwrites an existing `Module.bsl`, whereas `-Actualize` resynchronises controlled
+methods in that module; conflict artifacts and backups are local hardenings; link resolution keeps the
+canon's first-match policy. Write I/O is partial by design — a
+borrow writes files without a rollback or crash-atomic transaction, and `-Actualize` backs up the
+XML it rewrites. One inherited canon limitation is kept as is: a renamed tabular-section column is
+not resolved by uuid (the canon dedupes column links by name), so a source column rename can add a
+duplicate column link; adding an alias-based identity policy is a product decision that was
+deliberately not taken. Linked renames keep source and extension identity, and a borrowed form is
+copied as is — its `<BaseForm>` and the form are combined by the platform at runtime, never merged
+here.
+
 `tools/1c-db-ops/scripts/db-run.py` (upstream v1.7) adds three flags its `.ps1` peer does not have,
 listed under `Deviation` in its header: `-Out` (startup errors of a batch run are written only there),
 `-Wait` (wait for the client and return its exit code) and `-ClientKind thin` (the thin client —
 the thick one cannot connect to a standalone server).
+
+Not part of this skill, listed for completeness: the ruleset source also
+carries a port of upstream `hooks/support-guard.mjs` for Claude Code
+(`plugins/1c-rules/hooks/`, not installed with the skill), with its own copy of
+this notice in `plugins/1c-rules/hooks/NOTICE.md`.
 
 ### MIT licence text
 

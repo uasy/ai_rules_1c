@@ -1,6 +1,6 @@
 ---
 name: 1c-ibsrv-ops
-description: "Standalone 1C server (ibsrv) as the publication of a test infobase: create the base and server config, publish configuration and extension HTTP services, start / stop, sessions and locks. Use when a task needs a published infobase without an external web server."
+description: "ibsrv: publish a test infobase."
 ---
 
 # 1C standalone server operations

@@ -3,6 +3,10 @@
 The publication/VRD layout follows the vendored PowerShell scripts (MIT,
 Nikolay-Shirokov/cc-1c-skills; ../../../NOTICE.md). This implementation manages
 only its own foreground Apache process, never a service or an untracked PID.
+
+Local hardening (not in the .ps1): `info` masks credential patterns and the
+configured password in Apache error-log lines before stdout; the .ps1 prints
+those lines raw.
 """
 
 from __future__ import annotations
@@ -129,8 +133,39 @@ def project_settings():
     result = {key: module.get_value(key) for key in
               ("PLATFORM_PATH", "INFOBASE_KIND", "INFOBASE_PATH", "IB_USER", "IB_PASSWORD")}
     source = module.find_dev_env_file()
-    result["root"] = Path(source).parent if source else Path.cwd()
+    if source:
+        result["root"] = Path(source).parent
+    else:
+        # No .dev.env: the documented fallback is the nearest .v8-project.json directory
+        # (web-manage.md -> Path conventions), then the working directory.
+        root = Path.cwd()
+        for folder in (Path.cwd(), *Path.cwd().parents):
+            if (folder / ".v8-project.json").is_file():
+                root = folder
+                break
+        result["root"] = root
     return result
+
+
+def infobase_path(value, root):
+    """Absolute file-infobase path; the same rules as web-publish.ps1.
+
+    Surrounding whitespace / quotes and a trailing separator are forgiven; a quote left
+    inside, or a drive-relative "C:x", is refused. A relative path is anchored at the
+    project root (the .dev.env directory, else the nearest .v8-project.json directory,
+    else the working directory), never at the platform's own current directory.
+    """
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    require(not re.match(r"^[A-Za-z]:(?![\\/])", text),
+            f"Путь к базе относителен текущему каталогу диска ({value}); укажите полный путь")
+    require('"' not in text, "Путь к базе содержит кавычку")
+    require(bool(text), "Пустой путь к базе")
+    path = Path(text)
+    if not path.is_absolute():
+        path = Path(root) / path
+    return str(Path(os.path.abspath(path)))
 
 
 def fill_connection(args, settings):
@@ -140,18 +175,57 @@ def fill_connection(args, settings):
         require(kind in ("file", "server"), "INFOBASE_KIND должен быть file или server")
         value = settings.get("INFOBASE_PATH", "")
         if value and kind == "file":
-            path = Path(value)
-            args.InfoBasePath = str(path if path.is_absolute() else settings["root"] / path)
+            args.InfoBasePath = value
         elif value:
             parts = re.split(r"[/\\]", value)
             require(len(parts) == 2 and all(parts), "INFOBASE_PATH серверной базы: сервер/имяБазы")
             args.InfoBaseServer, args.InfoBaseRef = parts
+    if args.InfoBasePath:
+        args.InfoBasePath = infobase_path(args.InfoBasePath, settings.get("root") or Path.cwd())
     for attribute, setting in (("UserName", "IB_USER"), ("Password", "IB_PASSWORD")):
         if getattr(args, attribute) is None:
             setattr(args, attribute, settings.get(setting, ""))
 
 
-def platform_module(value=None, explicit=None, settings=None):
+def _same_path(left, right):
+    try:
+        left = os.path.normcase(os.path.abspath(left)).rstrip("\\/")
+        right = os.path.normcase(os.path.abspath(right)).rstrip("\\/")
+    except (TypeError, ValueError):
+        return False
+    return left == right
+
+
+def find_project_db(info_base_path="", server="", ref=""):
+    """The .v8-project.json databases[] record matching the connection (web-publish.ps1
+    L181-196): the file path is relative to the registry, the server/ref pair is compared
+    case-insensitively. None when there is no registry or no match."""
+    folder = Path.cwd()
+    for _ in range(20):
+        project = folder / ".v8-project.json"
+        if project.is_file():
+            try:
+                data = json.loads(project.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                return None
+            for record in data.get("databases") or []:
+                if info_base_path and record.get("path"):
+                    if _same_path(folder / str(record["path"]), info_base_path):
+                        return record
+                if server and ref and record.get("server") and record.get("ref"):
+                    if (str(record["server"]).lower() == server.lower()
+                            and str(record["ref"]).lower() == ref.lower()):
+                        return record
+            return None
+        parent = folder.parent
+        if parent == folder:
+            return None
+        folder = parent
+    return None
+
+
+def platform_module(value=None, explicit=None, settings=None, info_base_path="",
+                    info_base_server="", info_base_ref=""):
     if explicit:
         candidate = Path(explicit).expanduser().resolve()
         require(candidate.is_file(), f"Модуль веб-расширения не найден: {candidate}", 1)
@@ -162,6 +236,13 @@ def platform_module(value=None, explicit=None, settings=None):
         value = settings.get("PLATFORM_PATH")
         if value and not Path(value).is_absolute():
             value = str(settings["root"] / value)
+        # .dev.env PLATFORM_PATH wins; then the v8path of the MATCHING database record, then
+        # the registry root v8path (web-publish.ps1 L201-217). A project may hold bases on
+        # different platform releases: the root v8path of another release is not a substitute.
+        if not value:
+            record = find_project_db(info_base_path, info_base_server, info_base_ref)
+            if record and record.get("v8path"):
+                value = str(record["v8path"])
         if not value:
             for folder in (Path.cwd(), *Path.cwd().parents):
                 project = folder / ".v8-project.json"
@@ -207,9 +288,9 @@ def vrd_content(args, name):
     root = ET.Element("{http://v8.1c.ru/8.2/virtual-resource-system}point",
                       {"base": "/" + name, "ib": "".join(f'{key}="{value}";' for key, value in parts)})
     ET.SubElement(root, "standardOdata", {"enable": "true"})
-    ET.SubElement(root, "ws", {"pointEnableCommon": "true"})
-    # Without publishExtensionsByDefault the HTTP services of the infobase's extensions
-    # answer 404; the Designer's own publication writes it too.
+    # Without publishExtensionsByDefault the services of the infobase's extensions are not
+    # published: an HTTP service answers 404, a SOAP web service 500 "service not found".
+    ET.SubElement(root, "ws", {"pointEnableCommon": "true", "publishExtensionsByDefault": "true"})
     ET.SubElement(root, "httpServices", {"publishByDefault": "true", "publishExtensionsByDefault": "true"})
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
@@ -306,19 +387,68 @@ def managed_process(layout):
         raise WebError("Повреждён файл владельца процесса", 2) from error
 
 
+def listen_endpoint(text):
+    """(host, port) of the first Listen, the managed block first, then the whole file.
+    A bare `Listen <port>` has host None (all interfaces), as in the .ps1."""
+    scope = text
+    managed = re.search(r"(?s)# --- 1C: global ---(.*?)# --- End: global ---", text)
+    if managed:
+        scope = managed.group(1)
+    match = re.search(r"(?im)^[ \t]*Listen[ \t]+(?:(\[[^\]]+\]|[^\s:\[\]]+):)?(\d+)\b", scope)
+    if not match:
+        return None, None
+    return match.group(1), int(match.group(2))
+
+
 def port_of(text):
-    match = re.search(r"(?im)^\s*Listen\s+(?:[^\s]+:)?(\d+)(?:\s+https?)?\s*$", text)
-    return int(match[1]) if match else None
+    host, port = listen_endpoint(text)
+    return port
 
 
-def port_open(port):
+def port_open(port, host="127.0.0.1"):
     if port is None:
         return False
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+        with socket.create_connection((host, port), timeout=0.2):
             return True
     except OSError:
         return False
+
+
+def mask_credentials(text, secrets=()):
+    """Local (1c-rules): Apache may quote an IB connection string or a credential in an error
+    line. The .ps1 prints the raw lines; this port masks the supported CLI credential forms
+    before stdout: `Pwd=` / `Password=` / `Passwd=` (quoted, single-quoted or bare, `=` form)
+    and `--password <value>` / `--pwd <value>` (quoted with spaces or bare). The configured
+    password values are replaced literally longest-first, so a shorter known secret cannot
+    truncate a longer one. Only the credential is masked, never the whole configuration line;
+    arbitrary secret formats are not claimed."""
+    for pattern in (
+            r'(?i)(\b(?:pwd|password|passwd)\s*=\s*)("[^"]*"|\'[^\']*\'|[^;\s]+)',
+            r'(?i)(-{1,2}(?:password|pwd)\s+)("[^"]*"|\'[^\']*\'|\S+)'):
+        text = re.sub(pattern, r'\1***', text)
+    for secret in sorted((value for value in secrets if value), key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
+
+
+def effective_error_log(layout, text):
+    """The ErrorLog that is in effect: the managed block's last directive, else the last one
+    in the file, else the first existing logs/error_log / logs/error.log (builds differ)."""
+    pattern = r'(?im)^[ \t]*ErrorLog[ \t]+"?([^"\r\n]+)"?'
+    managed = re.search(r"(?s)# --- 1C: global ---(.*?)# --- End: global ---", text)
+    matches = re.findall(pattern, managed.group(1)) if managed else []
+    if not matches:
+        matches = re.findall(pattern, text)
+    if matches:
+        value = matches[-1].strip()
+        path = Path(value)
+        return path if path.is_absolute() else layout.root / path
+    for name in ("error_log", "error.log"):
+        candidate = layout.logs / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def refuse_unmanaged(layout, text):
@@ -431,7 +561,10 @@ def publish(args):
     fill_connection(args, settings)
     layout = Layout(args.ApachePath)
     old_conf = layout.read_conf()
-    module = platform_module(args.V8Path, args.WebExtension, settings)
+    module = platform_module(args.V8Path, args.WebExtension, settings,
+                             info_base_path=args.InfoBasePath,
+                             info_base_server=args.InfoBaseServer,
+                             info_base_ref=args.InfoBaseRef)
     name = app_name(args.AppName or re.sub(r"[^\w]", "", Path(args.InfoBasePath).name if args.InfoBasePath else (args.InfoBaseRef or "")))
     vrd = vrd_content(args, name)
     updated = publish_config(layout, old_conf, name, module, args.Port)
@@ -481,27 +614,58 @@ def info(args):
         return
     text = layout.read_conf()
     state = managed_process(layout)
-    port = port_of(text)
+    listen_host, port = listen_endpoint(text)
     print(f"Статус: {'запущен (PID ' + str(state['pid']) + ')' if state else 'управляемый процесс не запущен'}")
-    print(f"Порт: {port or 'не определён'}")
-    if not state and port_open(port):
-        print("Порт занят; владелец не подтверждён")
+    if port is None:
+        print("Порт: —")
+    else:
+        probe_host = (listen_host or "127.0.0.1").strip("[]")
+        state_label = " (слушается)" if port_open(port, probe_host) else " (не отвечает)"
+        print(f"Порт:   {listen_host + ':' if listen_host else ''}{port}{state_label}")
+    url_host = listen_host or "localhost"
+    if url_host in ("0.0.0.0", "*", "[::]"):
+        url_host = "localhost"
+    secrets = set()
+    try:
+        settings = project_settings()
+        if settings.get("IB_PASSWORD"):
+            secrets.add(settings["IB_PASSWORD"])
+    except (OSError, ValueError):
+        pass
     for name in publications(text):
         target = checked_path(layout.directory(name) / "default.vrd")
         services = []
         if target.is_file():
             root = ET.fromstring(target.read_bytes())
+            connection = root.get("ib") or ""
+            for match in re.finditer(r'(?i)(?:^|;)Pwd="([^"]*)"', connection):
+                if match.group(1):
+                    secrets.add(match.group(1))
             for node in root:
                 tag = node.tag.rsplit("}", 1)[-1]
                 if tag == "standardOdata" and node.get("enable") == "true":
                     services.append("OData")
                 elif tag == "ws" and node.get("pointEnableCommon") == "true":
-                    services.append("WS")
+                    services.append("WS" + ("+ext" if node.get("publishExtensionsByDefault") == "true" else ""))
                 elif tag == "httpServices" and node.get("publishByDefault") == "true":
-                    services.append("HTTP")
+                    services.append("HTTP" + ("+ext" if node.get("publishExtensionsByDefault") == "true" else ""))
+            if root.get("enableStandardOdata") == "true" and "OData" not in services:
+                services.append("OData")  # layouts older than 8.3.9
         # Never print the IB connection string: it can contain credentials.
-        print(f"{name}: http://127.0.0.1:{port or '?'}/{name} [{' '.join(services)}]")
-    print(f"Журнал Apache: {layout.logs / 'error.log'}")
+        print(f"{name}: http://{url_host}:{port or '?'}/{name} [{' '.join(services)}]")
+    log_path = effective_error_log(layout, text)
+    if log_path and log_path.is_file():
+        print(f"Журнал: {log_path}")
+        # Only error and above: warn is routine noise, notice is startup. AH02538 is the trace
+        # of our own restart and is written as crit on every publication.
+        lines = [line for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                 if re.search(r"\[[a-z_]+:(error|crit|alert|emerg)\]", line) and "AH02538" not in line]
+        for line in lines[-5:]:
+            print(f"  {mask_credentials(line, secrets)}")
+        if not lines:
+            print("(ошибок нет)")
+    else:
+        print("(нет файла)")
 
 
 def stop(args):

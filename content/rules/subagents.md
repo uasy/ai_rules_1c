@@ -10,26 +10,7 @@ category: workflow
 
 ## Delegation principle
 
-16 specialized subagents are available in the project. Source prompt files live in `content/agents/` and use short file names without the `1c-` prefix:
-
-| Subagent id | Source prompt file |
-|---|---|
-| `1c-explorer` | `content/agents/explorer.md` |
-| `1c-analytic` | `content/agents/analytic.md` |
-| `1c-extension-analyst` | `content/agents/extension-analyst.md` |
-| `1c-planner` | `content/agents/planner.md` |
-| `1c-architect` | `content/agents/architect.md` |
-| `1c-arch-reviewer` | `content/agents/arch-reviewer.md` |
-| `1c-developer` | `content/agents/developer.md` |
-| `1c-metadata-manager` | `content/agents/metadata-manager.md` |
-| `1c-refactoring` | `content/agents/refactoring.md` |
-| `1c-performance-optimizer` | `content/agents/performance-optimizer.md` |
-| `1c-error-fixer` | `content/agents/error-fixer.md` |
-| `1c-tester` | `content/agents/tester.md` |
-| `1c-code-reviewer` | `content/agents/code-reviewer.md` |
-| `1c-doc-writer` | `content/agents/doc-writer.md` |
-| `openspec-tester` | `content/agents/openspec-tester.md` |
-| `openspec-implementer` | `content/agents/openspec-implementer.md` |
+17 specialized subagents are available (catalog below); the prompt of `1c-<name>` is `content/agents/<name>.md`, installed under the active tool, and of `openspec-<name>` — `content/agents/openspec-<name>.md`.
 
 **Delegate when at least one countable fact holds:**
 
@@ -44,22 +25,16 @@ First apply triage: standalone `docs-fix` and `quick-fix` tasks stay with the pa
 
 All agents except `openspec-tester` and `openspec-implementer` declare `allowParallel: true`; those two share the test infobase and its port and run one at a time. That licenses parallel **read-only** tracks; two mutating subagents run in parallel on one configuration only when their write scopes are provably disjoint — `subagent-pipeline.md → Stage 3`.
 
-**Model profile.** The active-model profile (`AGENT_MODEL` in `.dev.env` — `content/rules/model-adaptation.md`) may tune **how eagerly** you delegate within these criteria: some models delegate too readily and their profile biases toward direct execution and low spawn counts, others sustain parallel subagents well and their profile encourages independent parallel tracks. The criteria above, the per-subagent "when NOT to call" column, the built-in-explorer ban, and every common obligation stay unchanged — a profile never adds a subagent the rules forbid, and never removes one they require. In particular, no profile authorises a subagent spawned to double-check your own work.
+**Model profile.** The active-model profile may tune **how eagerly** you delegate within these criteria, never the criteria themselves, the "when NOT to call" column, the built-in-explorer ban or the common obligations. No profile authorises a subagent spawned to double-check your own work.
 
-**Economy mode.** When `.dev.env` has `ORCHESTRATION=economy` (toggled by `/economymode`; empty / missing = `standard`), load `content/rules/orchestrator-economy.md`: delegation of execution becomes the default — the parent keeps decisions, specs, and verification, subagents do the reading and writing. Check the key when loading this file for a non-trivial task. The mode only widens delegation; every constraint of this file stays intact, and model selection still resolves from `SUBAGENT_MODEL_*` per tier.
+**Economy mode.** Check `ORCHESTRATION` when loading this file for a non-trivial task; on `economy` load `content/rules/orchestrator-economy.md`: delegation of execution becomes the default, and every constraint of this file stays intact.
 
 ## Host-tool built-in explorers (hard ban)
 
-Cursor (and some other hosts) ship a **built-in** Explore helper — e.g. Cursor Task `subagent_type: "explore"` — with a fixed, non-overridable system prompt. That helper is **not** this project's explorer. It does not run the MCP-first fallback chain, does not prefer 1C graph / code-metadata tools, and does not return the structured report from `content/agents/explorer.md`.
+Hosts ship **built-in** explore helpers (Cursor Task `subagent_type: "explore"`, generic codebase scouts) with a fixed prompt that runs no MCP-first chain and none of this project's rules. **Hard rule for the parent:**
 
-**Hard rule for the parent:**
-
-1. For any delegated read-only exploration that matches the `1c-explorer` row in the catalog below — launch **`1c-explorer`** (source: `content/agents/explorer.md`; installed custom agent under the active tool, e.g. `.cursor/agents/explorer.md`, `.claude/agents/explorer.md`, …).
-2. **Do not** launch the host's built-in Explore / `explore` / generic codebase scout for that work. Prefer an explicit custom-agent invocation (`/1c-explorer …`, or the host's "use the 1c-explorer subagent" / Task launch by custom agent name) over a built-in `explore` type.
-3. If the session's Task / subagent API only exposes built-in types and **cannot** start the installed `1c-explorer` — **do not** silently substitute built-in Explore. Either (a) run the exploration on the parent with MCP-first search, or (b) tell the user that `1c-explorer` is not launchable in this session. Falling back to built-in Explore is a defect.
-4. `AGENTS.md` / project rules steer the **parent**; they do not rewrite the built-in Explore prompt — so "putting explore instructions in rules" is not a substitute for calling `1c-explorer`.
-
-This ban is Cursor-shaped (built-in Explore is the common failure) but applies to **any** host-native generic explorer that bypasses the project agent prompt.
+1. Delegated read-only exploration goes to **`1c-explorer`**, launched by its custom agent name (`/1c-explorer …`, a Task launch by name), never to a built-in explore type.
+2. If the session can start only built-in types, do not substitute one: explore on the parent with MCP-first search, or tell the user that `1c-explorer` is not launchable here. A built-in explorer fallback is a defect — rules steer the parent, not that helper's prompt.
 
 ## Common obligations
 
@@ -74,37 +49,31 @@ Owned by `content/rules/subagent-core.md` — CONFUSION on material forks, MCP-f
 | **1c-extension-analyst** | Auditing *why* a CFE extension modifies the base configuration — rationale report, pre-update risk review, scoping an extension down to its real footprint | Task is to edit the extension (use `1c-metadata-manager`/`1c-developer`) or a generic PRD/spec for new functionality (use `1c-analytic`) |
 | **1c-planner** | A multi-step implementation or refactoring plan is needed before coding | Task is small enough that the plan is 1–2 lines |
 | **1c-architect** | Designing the architecture of a sizable modification (new subsystem, integration, multi-module change) | Single-procedure or single-module change |
-| **1c-arch-reviewer** | User or pipeline stage 2 requests validation of an existing design, and the reviewer model gate below is satisfied | No architectural design exists yet; no explicitly selected reviewer model |
+| **1c-arch-reviewer** | **Only when the user explicitly asks** (or approved a plan whose role table names it) to validate an existing design and the reviewer model gate below is satisfied | Auto-triggering an unrequested review from a pipeline stage is forbidden; no architectural design exists yet; no explicitly selected reviewer model |
 | **1c-developer** | Bulk code writing or modification across multiple modules that would otherwise drain the parent's context | Small local edit (Quick-fix path — see `AGENTS.md → Development Procedure`) |
-| **1c-metadata-manager** | Creating, scaffolding, compiling, or multi-step / multi-domain metadata operations (objects, forms, reports, layouts, roles, extensions) | Single info lookup or single XML attribute fix — use a direct edit or the `1c-metadata-manage` skill |
+| **1c-metadata-manager** | Metadata mutations that meet the countable criteria above — typically two or more objects (forms, reports, layouts, roles, extensions count) or several domains in one task | One object, even a multi-step create → validate → fix run, an info lookup or a one-line XML fix — run the `1c-metadata-manage` skill directly |
 | **1c-refactoring** | Dead-code cleanup, consolidation, or deduplication across multiple modules | Refactor is local to one procedure |
 | **1c-performance-optimizer** | User reports slowness, or query / loop optimization is the explicit task | No performance concern was raised |
-| **1c-error-fixer** | Quick fix of syntax / runtime errors / BSL LS warnings without architectural changes (tier `coding` — it authors production code, often on transactional paths) | The fix requires architectural rework — escalate to `1c-architect` / `1c-developer` |
+| **1c-error-fixer** | Fixing syntax / runtime errors / BSL LS warnings above the quick-fix line, without architectural changes (tier `coding` — it authors production code, often on transactional paths) | A quick-fix-eligible edit — the parent makes it; the fix requires architectural rework — escalate to `1c-architect` / `1c-developer` |
 | **1c-tester** | Applicable UI verification with effective `UI_TESTING=essential` (important new or changed user-visible behaviour) or `auto`, or explicit UI-test request under `manual`; authorized dev/test target required (`dev-standards-env.md`) | No test infobase; purely static task; `off`, or `manual` without an explicit UI-test request |
-| **1c-code-reviewer** | **Only when the user explicitly asks for a code review** and the reviewer model gate below is satisfied | Auto-triggering after edits is forbidden; no explicitly selected reviewer model |
+| **1c-code-reviewer** | **Only when the user explicitly asks for a code review** (or approved a plan whose role table names it) and the reviewer model gate below is satisfied | Auto-triggering an unrequested review after edits is forbidden; no explicitly selected reviewer model |
+| **1c-cold-reader** | **Only when the user explicitly asks for a cold/independent logic review** (or approved a plan naming it) and the reviewer model gate below is satisfied — pass **only** `git diff` and file paths, never the task intent | Auto-triggering unrequested review; style/standards checks (`1c-code-reviewer` owns those); no explicitly selected reviewer model |
 | **1c-doc-writer** | User-facing documentation: user guides, admin manuals, tutorials, codemaps, API references | Inline code documentation (module / procedure headers) — that is the developer's responsibility |
 | **openspec-tester** | An OpenSpec change needs its scenarios covered by tests before implementation, or an implemented change needs verification (`changes/<id>/test-plan.md`, `changes/<id>/verify.md`) — skill `openspec-agents` | No `openspec/` workspace or no test infobase; deploy + UI check of a change outside OpenSpec (use `1c-tester`) |
-| **openspec-implementer** | A reviewed OpenSpec change with `changes/<id>/test-plan.md` is to be implemented task by task until its tests pass — skill `openspec-agents` | The change has no tests yet (run `openspec-tester` first); work outside an OpenSpec change (use `1c-developer`) |
+| **openspec-implementer** | A reviewed OpenSpec change with `changes/<id>/test-plan.md` is to be implemented task by task until its tests pass; it reports per-task evidence and the parent ticks `tasks.md` — skill `openspec-agents` | The change has no tests yet (run `openspec-tester` first); work outside an OpenSpec change (use `1c-developer`) |
 
 ## Tool declarations
 
-Like `modelTier`, the `tools` frontmatter of a source agent file is an **abstract vocabulary**, not a host tool list: `Read`, `Write`, `Edit`, `Grep`, `Glob`, `Shell`, `MCP`. `Shell` means "may run shell commands" and `MCP` means "may call the project's MCP servers"; neither is a tool name in any AI client. The installer resolves the list into what the active tool actually understands — `disallowedTools` for Claude Code / Kimi / Qwen / ZCode / Command Code, `readonly: true` for Cursor, a `permission` object for OpenCode / MiMo Code, dropped entirely for hosts that have no per-agent tool control (`AGENT-INSTALL.md → Lean placement`, step 4).
-
-Two consequences for anyone editing these files or diagnosing a subagent:
-
-- **Read the source list as capabilities, not as the session's tool inventory.** An installed agent may legitimately see more tools than its source list names (it inherits the parent pool minus the denied capabilities). What the list guarantees is the other direction: a capability the list withholds is denied.
-- **Never "fix" a subagent by deleting its `tools` line.** That is how the read-only agents (`1c-explorer`, `1c-code-reviewer`, `1c-arch-reviewer`) lose their write and shell boundary and end up guarded by prompt text alone. If an installed agent is missing shell or MCP, the installer mapping is what needs re-running.
+The `tools` frontmatter of a source agent is an abstract capability list (`Read`, `Write`, `Edit`, `Grep`, `Glob`, `Shell`, `MCP`) that the installer maps per host (`AGENT-INSTALL.md → Lean placement`, step 4). An installed agent may see more tools than its list names; what the list guarantees is that a withheld capability is denied. **Never "fix" a subagent by deleting its `tools` line** — that strips the write and shell boundary of the read-only agents; a missing shell or MCP means re-running the installer mapping.
 
 ## Model-tier routing
 
-Host limitation: the new Kimi Code runtime ignores custom-agent `model` fields. Its adapter drops the resolved model hint; `SUBAGENT_MODEL_*` cannot select per-agent models there. Command Code needs `tools: "*"` plus native `disallowedTools` to inherit MCP while preserving read-only roles. Follow the adapter, not another client's defaults.
-
-Subagent source files do **not** hard-code model names. Each agent declares an abstract tier in its frontmatter — `modelTier: coding`, `modelTier: analysis`, or `modelTier: light` — and the installer resolves the tier into a concrete model from `.dev.env` (`SUBAGENT_MODEL_CODING` / `SUBAGENT_MODEL_ANALYSIS` / `SUBAGENT_MODEL_LIGHT`, all Defaulted: empty = the AI client's default model; see `dev-standards-env.md → "Subagent model parameters"`). Model names live only in project settings, never in rules or agent prompts. On first install the installer proposes a benchmark-based profile (`Balanced` / `Economy` / `Quality`, derived from <https://onec-llm-bench.lovable.app/>); the recommendation lives in the installer / `.dev.env`, not here.
+Each agent declares an abstract `modelTier` (`coding` / `analysis` / `light`); the installer resolves it from `SUBAGENT_MODEL_CODING` / `_ANALYSIS` / `_LIGHT` (`dev-standards-env-process.md → "Subagent model parameters"`; empty = the client's default model). Model names live only in project settings, never in rules or agent prompts. Host adapters may not honour a per-agent model (the Kimi Code runtime ignores it) — follow the adapter.
 
 The three tiers:
 
 - **`coding`** — code / metadata authorship and design: writing or editing BSL and metadata, architecture design, error fixes. Agents: `1c-developer`, `1c-metadata-manager`, `1c-architect`, `1c-performance-optimizer`, `1c-refactoring`, `1c-error-fixer`, `1c-extension-analyst`, `openspec-implementer`, `openspec-tester`. Warrants the strongest model — this tier mutates production code.
-- **`analysis`** — reasoning without production-code authorship: planning, analysis, review, testing, documentation. Agents: `1c-planner`, `1c-analytic`, `1c-arch-reviewer`, `1c-code-reviewer`, `1c-doc-writer`, `1c-tester`. A strong-value model is usually enough.
+- **`analysis`** — reasoning without production-code authorship: planning, analysis, review, testing, documentation. Agents: `1c-planner`, `1c-analytic`, `1c-arch-reviewer`, `1c-code-reviewer`, `1c-cold-reader`, `1c-doc-writer`, `1c-tester`. A strong-value model is usually enough.
 - **`light`** — small bounded read-only tasks where a cheaper / faster model saves limits without hurting quality: repo scouting, search, impact lists, mechanical post-edit checks. Agent: `1c-explorer`. Bounded edits may still be routed down per invocation (below), but no code-writing agent declares this tier.
 
 Routing rules:
@@ -112,15 +81,15 @@ Routing rules:
 - **Good candidates for the `light` tier** (when the active tool supports a per-invocation model override, the parent may route these down even to a `coding`-tier agent): initial project-source scouting and candidate lists; navigation / reference gathering for objects, modules, forms, procedures; impact lists ("where is X used"); mechanical verification after edits; small bounded edits in strictly assigned files.
 - **Never use the `light` tier as the final authority** for architecture, metadata / form design, transactions, registers, complex queries, security, data integrity, or release-critical decisions. Output of a light-tier run is working material, not a source of truth — the parent agent owns decomposition, source boundaries, the final decision, verification, and integration.
 - **Do not delegate trivial single-step tasks at all** — the launch overhead exceeds the saving.
-- The tier system does not change validation obligations: whatever tier produced the change, the applicable validator chain and closing gate from `verification-gates.md` still apply, including quick-fixes.
+- The tier system does not change validation obligations: whatever tier produced the change, the gates `verification-policy.md` selects still apply.
 
 ## Reviewer model gate
 
-`1c-code-reviewer` and `1c-arch-reviewer` are **disabled unless a reviewer model is explicitly selected**: a non-empty `SUBAGENT_MODEL_ANALYSIS` in `.dev.env`, or a concrete model explicitly chosen by the user for this review invocation. An absent file / key, an empty value, the client's default model, and the legacy fallback to `SUBAGENT_MODEL_CODING` do not enable reviewers. Do not ask for a model merely to complete an ordinary development task.
+`1c-code-reviewer`, `1c-cold-reader` and `1c-arch-reviewer` are **disabled unless a reviewer model is explicitly selected**: a non-empty `SUBAGENT_MODEL_ANALYSIS` in `.dev.env`, or a concrete model explicitly chosen by the user for this review invocation. An absent file / key, an empty value, the client's default model, and the legacy fallback to `SUBAGENT_MODEL_CODING` do not enable reviewers. Do not ask for a model merely to complete an ordinary development task.
 
 Before dispatch, confirm that the active client's reviewer definition or supported invocation override selects that model. A setting that has not been rendered into the installed agent is insufficient; never silently substitute inheritance or another model. This is a launch condition, not a change to installer tier resolution for other agents.
 
-When the gate is not satisfied, skip the review subagent. If the user requested a review, the parent performs it directly and states that no separate reviewer ran; do not replace it with another subagent. A pipeline-only architectural review is omitted. An explicitly selected model does not itself trigger a review: the catalog's request conditions still apply.
+When the gate is not satisfied, skip the review subagent. If the user requested a review, the parent performs it directly and states that no separate reviewer ran; do not replace it with another subagent. No pipeline stage launches a reviewer on its own, and an explicitly selected model does not itself trigger a review: the catalog's request conditions still apply.
 
 This gate does **not** disable `review_1c_code`, other MCP validators, the parent's spec-compliance check, or full-cycle review by the parent (`verification-delivery.md → Soft gate C`).
 
@@ -182,6 +151,15 @@ Independent review of the current change for bugs, regressions, missing checks, 
 violations. Review scope: <parent-provided git diff and/or explicit file list>. Do not edit files.
 The reviewer has no Shell and must not infer an absent scope. High-confidence
 findings only, ordered by severity, with file/line references; then residual risk.
+```
+
+### cold-review — blind behavioral review (`1c-cold-reader`, **explicit request + reviewer model gate**)
+
+```text
+Cold behavioral review. Do NOT infer task intent. Do not edit files.
+Diff: <parent-provided git diff>
+Changed files: <explicit file paths>
+Return JSON per your output contract (read, findings with verbatim quote and concrete breaks_on, not_checked).
 ```
 
 ### smoke-check — mechanical post-change verification (`1c-explorer`, light-tier candidate)

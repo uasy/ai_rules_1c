@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-# interface-edit v1.8 — Edit 1C CommandInterface.xml
+# interface-edit v1.26 — Edit 1C CommandInterface.xml
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with interface-edit.ps1 v1.26 (upstream 4a8f523): one-line JSON diagnostics instead
+#        of a stack trace, BOM/UTF-16/strict-UTF-8 input files, the external object root in
+#        the format-version lookup, Russian singular/plural type aliases (with and without
+#        ё), the canonical CRLF style of a newly created CommandInterface.xml, and the
+#        validator exit code as the run's result.
 # Local: keeps the target file's line endings and adds no "&#13;" when it rewrites
-#        an existing XML file (tools/_shared/xml_eol.py).
+#        an existing XML file (tools/_shared/xml_eol.py). The validator is the sibling
+#        interface-validate.py, not the upstream ../../interface-validate path.
 
 import argparse
 import json
@@ -26,6 +32,16 @@ import xml_eol  # noqa: E402
 
 def detect_format_version(d):
     while d:
+        # An autonomous external processor/report has no Configuration.xml of its own: the
+        # version is on the root of the object itself, otherwise a form/layout inside it
+        # would be written as 2.17.
+        ext_path = d + ".xml"
+        if os.path.isfile(ext_path):
+            with open(ext_path, "r", encoding="utf-8-sig", errors="replace") as f:
+                ext_head = f.read(2000)
+            ext_version = re.search(r'<MetaDataObject[^>]+version="(\d+\.\d+)"', ext_head)
+            if re.search(r'<(ExternalDataProcessor|ExternalReport)[ >]', ext_head) and ext_version:
+                return ext_version.group(1)
         cfg_path = os.path.join(d, "Configuration.xml")
         if os.path.isfile(cfg_path):
             with open(cfg_path, "r", encoding="utf-8-sig") as f:
@@ -116,21 +132,111 @@ def import_ci_fragment(xml_string):
     return nodes
 
 
-def parse_value_list(val):
-    val = val.strip()
+def json_type_name(value):
+    """JSON type for an input diagnostic (a JSON null is not a missing value here)."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    return "object"
+
+
+def json_input(text, source, expected=None, inline=False):
+    """Parse user JSON; one stderr line instead of a stack trace (issue #80 contract)."""
+    try:
+        if text is None or not text.strip():
+            raise ValueError("input is empty")
+        return json.loads(text)
+    except (ValueError, TypeError) as exc:
+        what = f"{source} expects {expected}" if expected else f"Invalid JSON in {source}"
+        if inline:
+            got = re.sub(r"\s+", " ", text or "").strip()
+            label = "got"
+            if not got:
+                got = "(empty)"
+            elif len(got) > 60:
+                label = "got (first 60 chars)"
+                got = got[:60]
+            what = f"{what}, {label}: {got}"
+        print(f"[ERROR] {what} ({exc})", file=sys.stderr)
+        sys.exit(1)
+
+
+def read_json_input_file(path):
+    """BOM-declared encoding, else strict UTF-8 — a cp1251 file must not silently replace
+    Cyrillic with U+FFFD and still parse."""
+    if not os.path.exists(path):
+        print(f"[ERROR] File not found: {path}", file=sys.stderr)
+        sys.exit(1)
+    if os.path.isdir(path):
+        print(f"[ERROR] Expected a JSON file, got a directory: {path}", file=sys.stderr)
+        sys.exit(1)
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if data[:3] == b"\xef\xbb\xbf":
+        return data[3:].decode("utf-8")
+    if data[:2] == b"\xff\xfe":
+        return data[2:].decode("utf-16-le")
+    if data[:2] == b"\xfe\xff":
+        return data[2:].decode("utf-16-be")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        print(f"[ERROR] {path} is not valid UTF-8: {exc} - save the file as UTF-8, or add a "
+              f"BOM if it is UTF-16", file=sys.stderr)
+        sys.exit(1)
+
+
+def definition_operations(ops, source):
+    """The -DefinitionFile root: one operation object or an array of them."""
+    if isinstance(ops, dict):
+        return [ops]
+    if isinstance(ops, list):
+        for index, op in enumerate(ops):
+            if not isinstance(op, dict):
+                print(f"[ERROR] {source}: operation at index {index} must be a JSON object, "
+                      f"got {json_type_name(op)}", file=sys.stderr)
+                sys.exit(1)
+        return ops
+    print(f"[ERROR] {source}: the JSON root must be an operation object or an array of "
+          f"operations, got {json_type_name(ops)}", file=sys.stderr)
+    sys.exit(1)
+
+
+def operation_value_string(value, fallback):
+    """A definition-file value as the string the .ps1 sees: a string as is, anything else as
+    compact JSON (ConvertTo-Json -Compress in interface-edit.ps1)."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return fallback or ""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def parse_value_list(val, op_name):
+    val = (val or "").strip()
     if val.startswith("["):
-        arr = json.loads(val)
+        arr = json_input(val, f"-Value for operation '{op_name}'",
+                         "a JSON array of command names", inline=True)
         return [str(item) for item in arr]
     return [val]
 
 
 def save_xml_bom(tree, path):
-    eol = xml_eol.target_eol(path)
+    # The file is edited in place: its own EOL style is kept. A path that does not exist yet
+    # is a new file and gets the dump canon, CRLF.
+    eol = xml_eol.target_eol(path) or "\r\n"
     xml_eol.normalise_layout(tree)
     xml_bytes = etree.tostring(tree, xml_declaration=True, encoding="UTF-8")
     xml_bytes = xml_bytes.replace(b"<?xml version='1.0' encoding='UTF-8'?>", b'<?xml version="1.0" encoding="utf-8"?>')
-    if not xml_bytes.endswith(b"\n"):
-        xml_bytes += b"\n"
+    # No final newline is added: the .ps1 writer does not add one either, and the canon of a
+    # new file has none.
     xml_bytes = xml_eol.apply(xml_bytes, eol)
     with open(path, "wb") as f:
         f.write(b"\xef\xbb\xbf")
@@ -161,6 +267,10 @@ TYPE_NORM_MAP = {
     'ПланОбмена': 'ExchangePlan', 'ЖурналДокументов': 'DocumentJournal',
     'ОбщийМодуль': 'CommonModule', 'ОбщаяКоманда': 'CommonCommand',
     'ОбщаяФорма': 'CommonForm', 'Подсистема': 'Subsystem',
+    'РегистрРасчёта': 'CalculationRegister', 'РегистрРасчета': 'CalculationRegister',
+    'ПланВидовРасчёта': 'ChartOfCalculationTypes', 'ПланВидовРасчета': 'ChartOfCalculationTypes',
+    'Роль': 'Role', 'ОбщийМакет': 'CommonTemplate', 'ЭлементСтиля': 'StyleItem',
+    'ОбщийРеквизит': 'CommonAttribute', 'ГруппаКоманд': 'CommandGroup',
     # Russian plural
     'Справочники': 'Catalog', 'Документы': 'Document', 'Перечисления': 'Enum',
     'Константы': 'Constant', 'Отчёты': 'Report', 'Отчеты': 'Report', 'Обработки': 'DataProcessor',
@@ -170,6 +280,10 @@ TYPE_NORM_MAP = {
     'БизнесПроцессы': 'BusinessProcess', 'Задачи': 'Task',
     'ПланыОбмена': 'ExchangePlan', 'ЖурналыДокументов': 'DocumentJournal',
     'Подсистемы': 'Subsystem',
+    'РегистрыРасчёта': 'CalculationRegister', 'РегистрыРасчета': 'CalculationRegister',
+    'ПланыВидовРасчёта': 'ChartOfCalculationTypes', 'ПланыВидовРасчета': 'ChartOfCalculationTypes',
+    'Роли': 'Role', 'ОбщиеМакеты': 'CommonTemplate', 'ЭлементыСтиля': 'StyleItem',
+    'ОбщиеРеквизиты': 'CommonAttribute', 'ГруппыКоманд': 'CommandGroup',
 }
 
 
@@ -227,32 +341,61 @@ def main():
 
     support_guard.assert_edit_allowed(ci_path, "editable")
 
-    # --- Create if missing ---
-    if not os.path.isfile(ci_path):
-        if args.CreateIfMissing:
-            parent_dir = os.path.dirname(ci_path)
-            if parent_dir and not os.path.isdir(parent_dir):
-                os.makedirs(parent_dir, exist_ok=True)
-            empty_ci = (
-                f'<?xml version="1.0" encoding="UTF-8"?>\n'
-                f'<CommandInterface xmlns="{CI_NS}"\n'
-                f'\txmlns:xr="{XR_NS}"\n'
-                f'\txmlns:xs="{XS_NS}"\n'
-                f'\txmlns:xsi="{XSI_NS}"\n'
-                f'\tversion="{format_version}">\n'
-                f'</CommandInterface>'
-            )
-            with open(ci_path, "w", encoding="utf-8-sig") as fh:
-                fh.write(empty_ci)
-            print(f"[INFO] Created new CommandInterface.xml: {ci_path}")
-        else:
-            print(f"File not found: {ci_path} (use -CreateIfMissing to create)", file=sys.stderr)
+    # --- Preflight: operations and the sibling validator, before any filesystem write ---
+    # A new CommandInterface.xml is only built in memory here; the file and its directories are
+    # created at the save step, so a malformed definition, an unknown operation or a missing
+    # validator cannot leave a half-created file behind.
+    KNOWN_OPERATIONS = {"hide", "show", "place", "order", "subsystem-order", "group-order"}
+    operations = []
+    if args.DefinitionFile:
+        def_file = args.DefinitionFile
+        if not os.path.isabs(def_file):
+            def_file = os.path.join(os.getcwd(), def_file)
+        ops = json_input(read_json_input_file(def_file), def_file)
+        operations = definition_operations(ops, def_file)
+    else:
+        operations = [{"operation": args.Operation, "value": args.Value or ""}]
+    for op in operations:
+        op_name = op.get("operation", args.Operation or "")
+        if op_name not in KNOWN_OPERATIONS:
+            print(f"Unknown operation: {op_name}", file=sys.stderr)
             sys.exit(1)
-    resolved_path = os.path.abspath(ci_path)
 
-    # --- Load XML ---
+    validate_script = None
+    if not args.NoValidate:
+        validate_script = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                        "interface-validate.py"))
+        if not os.path.isfile(validate_script):
+            # Fail before the write, not after it: -NoValidate is the explicit escape.
+            print(f"[ERROR] interface-validate не найден по пути {validate_script}. Запуск "
+                  f"остановлен до записи: используйте -NoValidate, чтобы выполнить правку без "
+                  f"проверки.", file=sys.stderr)
+            sys.exit(1)
+
+    # --- Load the XML, or build a new one in memory ---
     xml_parser = etree.XMLParser(remove_blank_text=False)
-    tree = etree.parse(resolved_path, xml_parser)
+    if os.path.isfile(ci_path):
+        resolved_path = os.path.abspath(ci_path)
+        tree = etree.parse(resolved_path, xml_parser)
+        created = False
+    elif args.CreateIfMissing:
+        empty_ci = (
+            f'<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<CommandInterface xmlns="{CI_NS}"\n'
+            f'\txmlns:xr="{XR_NS}"\n'
+            f'\txmlns:xs="{XS_NS}"\n'
+            f'\txmlns:xsi="{XSI_NS}"\n'
+            f'\tversion="{format_version}">\n'
+            f'</CommandInterface>'
+        )
+        # The file is ours — canon: CRLF separators, no final newline.
+        empty_ci = empty_ci.replace("\r\n", "\n").replace("\n", "\r\n").rstrip("\r\n")
+        tree = etree.ElementTree(etree.fromstring(empty_ci.encode("utf-8")))
+        resolved_path = os.path.abspath(ci_path)
+        created = True
+    else:
+        print(f"File not found: {ci_path} (use -CreateIfMissing to create)", file=sys.stderr)
+        sys.exit(1)
     root = tree.getroot()
 
     add_count = 0
@@ -368,9 +511,10 @@ def main():
 
     def do_place(json_val):
         nonlocal add_count, modify_count
-        defn = json_val if isinstance(json_val, dict) else json.loads(json_val)
-        cmd_name = normalize_cmd_name(str(defn["command"]))
-        group_name = str(defn["group"])
+        defn = json_val if isinstance(json_val, dict) else json_input(
+            json_val, "-Value for operation 'place'", "a JSON object {command, group}", inline=True)
+        cmd_name = normalize_cmd_name(str(defn.get("command", "")))
+        group_name = str(defn.get("group", ""))
         if not cmd_name or not group_name:
             print("place requires {command, group}", file=sys.stderr)
             sys.exit(1)
@@ -396,9 +540,11 @@ def main():
 
     def do_order(json_val):
         nonlocal add_count, remove_count
-        defn = json_val if isinstance(json_val, dict) else json.loads(json_val)
-        group_name = str(defn["group"])
-        commands = [normalize_cmd_name(str(c)) for c in defn["commands"]]
+        defn = json_val if isinstance(json_val, dict) else json_input(
+            json_val, "-Value for operation 'order'", "a JSON object {group, commands:[...]}",
+            inline=True)
+        group_name = str(defn.get("group", ""))
+        commands = [normalize_cmd_name(str(c)) for c in (defn.get("commands") or [])]
         if not group_name or not commands:
             print("order requires {group, commands:[...]}", file=sys.stderr)
             sys.exit(1)
@@ -430,7 +576,9 @@ def main():
 
     def do_subsystem_order(json_val):
         nonlocal add_count, remove_count
-        parsed = json_val if isinstance(json_val, list) else json.loads(json_val)
+        parsed = json_val if isinstance(json_val, list) else json_input(
+            json_val, "-Value for operation 'subsystem-order'",
+            "a JSON array of subsystem paths", inline=True)
         subsystems = [str(s) for s in parsed]
         if not subsystems:
             print("subsystem-order requires array of subsystem paths", file=sys.stderr)
@@ -455,7 +603,9 @@ def main():
 
     def do_group_order(json_val):
         nonlocal add_count, remove_count
-        parsed = json_val if isinstance(json_val, list) else json.loads(json_val)
+        parsed = json_val if isinstance(json_val, list) else json_input(
+            json_val, "-Value for operation 'group-order'", "a JSON array of group names",
+            inline=True)
         groups = [str(g) for g in parsed]
         if not groups:
             print("group-order requires array of group names", file=sys.stderr)
@@ -479,28 +629,14 @@ def main():
         info(f"Set group order: {len(groups)} entries")
 
     # --- Execute operations ---
-    operations = []
-    if args.DefinitionFile:
-        def_file = args.DefinitionFile
-        if not os.path.isabs(def_file):
-            def_file = os.path.join(os.getcwd(), def_file)
-        with open(def_file, "r", encoding="utf-8-sig") as fh:
-            ops = json.loads(fh.read())
-        if isinstance(ops, list):
-            operations = ops
-        else:
-            operations = [ops]
-    else:
-        operations = [{"operation": args.Operation, "value": args.Value or ""}]
-
     for op in operations:
         op_name = op.get("operation", args.Operation or "")
-        op_value = op.get("value", args.Value or "")
+        op_value = operation_value_string(op.get("value", args.Value or ""), args.Value)
 
         if op_name == "hide":
-            do_hide(parse_value_list(op_value))
+            do_hide(parse_value_list(op_value, op_name))
         elif op_name == "show":
-            do_show(parse_value_list(op_value))
+            do_show(parse_value_list(op_value, op_name))
         elif op_name == "place":
             do_place(op_value)
         elif op_name == "order":
@@ -513,19 +649,30 @@ def main():
             print(f"Unknown operation: {op_name}", file=sys.stderr)
             sys.exit(1)
 
-    # --- Save ---
+    # --- Save: the first filesystem write of the run ---
+    if created:
+        parent_dir = os.path.dirname(resolved_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
     save_xml_bom(tree, resolved_path)
+    if created:
+        print(f"[INFO] Created new CommandInterface.xml: {resolved_path}")
     info(f"Saved: {resolved_path}")
 
-    # --- Auto-validate ---
+    # --- Auto-validate (post-write, canonical) ---
+    # The sibling validator's presence was checked before the write; a non-zero result of the
+    # actual validation stays post-write, as in interface-edit.ps1: the edit is already saved
+    # and exit 0 would hide that the check failed.
+    validate_exit_code = 0
     if not args.NoValidate:
-        # Local: the validator is the sibling interface-validate.py. Upstream interface-edit.ps1 looks for
-        # ../../interface-validate/scripts/interface-validate.ps1, which does not exist in this layout, so its auto-validation is skipped.
-        validate_script = os.path.normpath(os.path.join(os.path.dirname(__file__), "interface-validate.py"))
-        if os.path.isfile(validate_script):
-            print()
-            print("--- Running interface-validate ---")
-            subprocess.run([sys.executable, validate_script, "-CIPath", resolved_path])
+        print()
+        print("--- Running interface-validate ---")
+        completed = subprocess.run([sys.executable, validate_script, "-CIPath", resolved_path])
+        validate_exit_code = completed.returncode
+        if validate_exit_code != 0:
+            print(f"[ERROR] interface-validate завершился с кодом {validate_exit_code}: "
+                  f"изменение записано, но проверка не пройдена. Разберите вывод выше перед "
+                  f"загрузкой в базу.", file=sys.stderr)
 
     # --- Summary ---
     print()
@@ -533,6 +680,8 @@ def main():
     print(f"  Added:    {add_count}")
     print(f"  Removed:  {remove_count}")
     print(f"  Modified: {modify_count}")
+    if validate_exit_code != 0:
+        sys.exit(validate_exit_code)
     sys.exit(0)
 
 

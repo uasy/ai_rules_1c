@@ -80,6 +80,9 @@ COMMON_ALLOWED=(
 COMMON_DISALLOWED=(
   "Bash(git add:*)" "Bash(git commit:*)" "Bash(git push:*)" "Bash(git reset:*)"
   "Bash(git checkout:*)" "Bash(pkill:*)" "Bash(kill:*)" "Agent"
+  # Checkboxes in changes/<id>/tasks.md belong to the parent after the DoD reconciliation
+  # (sdd-integrations.md); neither agent edits that file.
+  "Edit(**/openspec/changes/*/tasks.md)" "Write(**/openspec/changes/*/tasks.md)"
   # The session and the machine belong to the operator: no screen unlocking, no services.
   "Bash(loginctl:*)" "Bash(systemctl:*)" "Bash(xdg-screensaver:*)"
   # Connection settings and credentials are read by the skill scripts, never by the agent; the

@@ -11,8 +11,14 @@
 # it for this purpose — see docs/db-manage.md; it remains in legitimate use as the
 # optional multi-base registry for 1c-db-ops / 1c-epf-build / 1c-epf-dump, a separate
 # concern). Same directory walk-up algorithm as the original tools (up to 20 levels), same default
-# ('deny') when the file or field is absent. Everything else (Ext/ParentConfigurations.bin
-# parsing, block/flag semantics) is unchanged from the original tools.
+# ('deny') when the file or field is absent. Parsing and block/flag semantics follow the
+# original tools, with one deliberate hardening: a ParentConfigurations.bin that exists
+# but cannot be read or parsed (>32 bytes without the `{6,G,K,` header) is an *unknown*
+# state, not "no support". Policy deny refuses before the write (exit 1), warn prints an
+# explicit warning and continues, off proceeds deliberately; the read-only status helper
+# reports "состояние поддержки не определено: <reason>" instead of claiming no support.
+# An empty file or one of 32 bytes or less is still the empty container left after vendor
+# support was removed completely — edits are free.
 #
 # Centralized here so every 1c-metadata-manage Python tool shares one implementation
 # (the PowerShell scripts carry the same guard inline).
@@ -77,7 +83,77 @@ def get_edit_mode(cfg_dir):
         return "deny"
 
 
+SUPPORT_STATE_UNKNOWN = "состояние поддержки не определено"
+
+
+def _read_support_state(bin_path):
+    """Read and header-check a ParentConfigurations.bin.
+
+    Returns ``(text, reason)``:
+      * ``text == ""`` — the file exists but is empty / 32 bytes or less: vendor
+        support was removed completely, edits are free;
+      * ``text`` — parsed payload (the ``{6,G,K,`` header is present), the caller
+        reads G/K and the object flags from it;
+      * ``reason`` non-empty — the file exists but is unreadable or malformed; the
+        support state is unknown, never silently "no support"."""
+    try:
+        with open(bin_path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        return None, "файл не читается (%s)" % type(exc).__name__
+    if len(data) <= 32:
+        return "", ""
+    if data[:3] == b"\xef\xbb\xbf":
+        data = data[3:]
+    text = data.decode("utf-8", "replace")
+    if not re.match(r"\{6,(\d+),(\d+),", text):
+        return None, "заголовок состояния поддержки не найден"
+    return text, ""
+
+
+def _refuse_unknown_state(cfg_dir, target, bin_path, reason):
+    """Reaction to an unknown support state, strictly by SUPPORT_GUARD policy."""
+    mode = get_edit_mode(cfg_dir)
+    if mode == "off":
+        return
+    msg = (
+        f"[support-guard] Файл состояния поддержки «{bin_path}» существует, но {reason} — "
+        "состояние объекта неизвестно, он может быть на замке."
+    )
+    if mode == "warn":
+        sys.stderr.write(msg + " Продолжаю по SUPPORT_GUARD=warn.\n")
+        return
+    sys.stderr.write(
+        msg + "\n"
+        f"        Цель: {target}\n"
+        "        Редактирование остановлено (fail-closed). Проверьте целостность выгрузки, "
+        "либо задайте SUPPORT_GUARD = warn|off в .dev.env (канон — docs/support-manage.md).\n")
+    sys.exit(1)
+
+
+def _guard_failed(cfg_dir, target, exc):
+    """The guard itself could not run: an unknown state is treated by the same policy."""
+    mode = get_edit_mode(cfg_dir)
+    if mode == "off":
+        return
+    detail = type(exc).__name__
+    msg = (
+        f"[support-guard] Проверка состояния поддержки не выполнена ({detail}) — "
+        "состояние объекта неизвестно, он может быть на замке."
+    )
+    if mode == "warn":
+        sys.stderr.write(msg + " Продолжаю по SUPPORT_GUARD=warn.\n")
+        return
+    sys.stderr.write(
+        msg + "\n"
+        f"        Цель: {target}\n"
+        "        Редактирование остановлено (fail-closed). Проверьте целостность выгрузки, "
+        "либо задайте SUPPORT_GUARD = warn|off в .dev.env (канон — docs/support-manage.md).\n")
+    sys.exit(1)
+
+
 def assert_edit_allowed(target_path, require):
+    cfg_dir = None
     try:
         rp = os.path.abspath(target_path)
         elem_uuid = get_root_uuid(rp)
@@ -104,15 +180,13 @@ def assert_edit_allowed(target_path, require):
             elem_uuid = get_root_uuid(os.path.join(cfg_dir, "Configuration.xml"))
         if not bin_path or not os.path.exists(bin_path):
             return
-        data = open(bin_path, "rb").read()
-        if len(data) <= 32:
+        text, read_error = _read_support_state(bin_path)
+        if read_error:
+            _refuse_unknown_state(cfg_dir, rp, bin_path, read_error)
             return
-        if data[:3] == b"\xef\xbb\xbf":
-            data = data[3:]
-        text = data.decode("utf-8", "replace")
+        if text == "":
+            return
         h = re.match(r"\{6,(\d+),(\d+),", text)
-        if not h:
-            return
         g = int(h.group(1))
         k = int(h.group(2))
         if k == 0:
@@ -176,14 +250,15 @@ def assert_edit_allowed(target_path, require):
         sys.exit(1)
     except SystemExit:
         raise
-    except Exception:
-        return
+    except Exception as exc:
+        _guard_failed(cfg_dir, target_path, exc)
 
 
 def get_support_status_for_path(target_path):
     try:
         rp = os.path.abspath(target_path)
         elem_uuid = get_root_uuid(rp)
+        cfg_dir = None
         bin_path = None
         d = os.path.dirname(rp)
         for _ in range(12):
@@ -191,27 +266,29 @@ def get_support_status_for_path(target_path):
                 break
             if not elem_uuid:
                 elem_uuid = get_root_uuid(d + ".xml")
-            if not bin_path:
+            if not cfg_dir:
                 cand = os.path.join(d, "Ext", "ParentConfigurations.bin")
                 if os.path.exists(cand) or os.path.exists(os.path.join(d, "Configuration.xml")):
+                    cfg_dir = d
                     bin_path = cand
-            if elem_uuid and bin_path:
+            if elem_uuid and cfg_dir:
                 break
             parent = os.path.dirname(d)
             if parent == d:
                 break
             d = parent
+        # New object (no element file): fall back to the configuration root uuid,
+        # as the write path does.
+        if not elem_uuid and cfg_dir:
+            elem_uuid = get_root_uuid(os.path.join(cfg_dir, "Configuration.xml"))
         if not bin_path or not os.path.exists(bin_path):
             return "не на поддержке"
-        data = open(bin_path, "rb").read()
-        if len(data) <= 32:
+        text, read_error = _read_support_state(bin_path)
+        if read_error:
+            return f"{SUPPORT_STATE_UNKNOWN}: {read_error}"
+        if text == "":
             return "снято с поддержки (правки свободны)"
-        if data[:3] == b"\xef\xbb\xbf":
-            data = data[3:]
-        text = data.decode("utf-8", "replace")
         h = re.match(r"\{6,(\d+),(\d+),", text)
-        if not h:
-            return "не на поддержке"
         g = int(h.group(1))
         k = int(h.group(2))
         if k == 0:
@@ -232,5 +309,5 @@ def get_support_status_for_path(target_path):
             1: "редактируется с сохранением поддержки",
             2: "снято с поддержки (правки свободны)",
         }.get(best, "не на поддержке")
-    except Exception:
-        return "не на поддержке"
+    except Exception as exc:
+        return f"{SUPPORT_STATE_UNKNOWN}: проверка не выполнена ({type(exc).__name__})"

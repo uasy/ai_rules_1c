@@ -1,17 +1,18 @@
 ---
 name: openspec-agents
-description: "Delegate an OpenSpec change to agents: openspec-tester writes tests from the spec and verifies, openspec-implementer implements tasks.md; review / test-plan / verify artifacts; non-interactive runs via claude -p. Use when agents, not the main session, do the change."
+description: "OpenSpec change via tester/implementer."
 ---
 
 # OpenSpec agents
 
 Two agents take the hands-on part of a change; the main session stays the orchestrator — it writes
-the tasks, watches, checks the results and brings decisions to the user.
+the tasks, ticks `tasks.md` after reconciling the DoD, watches, checks the results and brings
+decisions to the user.
 
 | Agent | Writes | Never touches |
 |---|---|---|
-| `openspec-tester` | tests in `openspec/tests/<capability>/`, `test-plan.md`, `verify.md` | product sources, specs, design, git |
-| `openspec-implementer` | product sources, `[x]` in `tasks.md` | tests, `test-plan.md`, design, specs, git |
+| `openspec-tester` | tests in `openspec/tests/<capability>/`, `test-plan.md`, `verify.md` | product sources, specs, design, `tasks.md`, git |
+| `openspec-implementer` | product sources, per-task evidence for the parent | tests, `test-plan.md`, `tasks.md`, design, specs, git |
 
 The order of work and the artifacts — [docs/lifecycle.md](docs/lifecycle.md). The agents rely on
 the `1c-ui-testing`, `1c-test-debug` and `1c-ibsrv-ops` skills for anything that runs against the
@@ -47,7 +48,7 @@ new task file to deliver defects — the agent keeps its context.
 ## Writing the task
 
 - Name the change or the requirements, the task numbers and what is already done.
-- State what is **not** the agent's: other tasks, acceptance, commits.
+- State what is **not** the agent's: other tasks, acceptance, ticks in `tasks.md`, commits.
 - Put the one or two rules this particular task is most likely to break into the task itself — the
   agent follows concrete task text more reliably than general instructions.
 - Say what the environment is: configuration loaded or not, whether the agent loads it.
@@ -57,7 +58,9 @@ new task file to deliver defects — the agent keeps its context.
 - Watch for: `PREFLIGHT` before the first edit, runs in the foreground with a time limit, denials,
   repeated runs without a change in between.
 - An agent's report is a claim. Re-run the decisive check yourself: build and run the test, load and
-  `/CheckModules`, look for leftovers of test data.
+  `/CheckModules`, look for leftovers of test data. Only then reconcile the DoD and tick `tasks.md`:
+  the implementer's per-task evidence and the tester's test-plan statuses are material for that
+  decision, not the decision itself.
 - Environment problems the agent cannot fix — a locked screen, an infobase server down, a stale session —
   are the orchestrator's: fix them and resume the session, stating that the aborted runs do not count.
 

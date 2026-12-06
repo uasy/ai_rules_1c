@@ -1,6 +1,6 @@
 ---
 name: openspec-implementer
-description: "Implements tasks.md of a reviewed OpenSpec change in 1C sources — metadata via 1c-metadata-manage, BSL, test-infobase load, /CheckModules — until its tests pass. Never writes acceptance tests, never commits."
+description: "OpenSpec change: implements reviewed tasks until tests pass."
 modelTier: coding
 tools: ["Read", "Write", "Edit", "Grep", "Glob", "Shell", "MCP"]
 isSubagent: true
@@ -43,7 +43,9 @@ the project rules on its test infobase.
 6. Run the change's tests named in the test plan when the task says so; a red test you cannot
    make green without changing the test or the design is a fork (below), not a reason to edit
    the test.
-7. Mark done tasks `[x]` in `tasks.md` only when their checks passed.
+7. Report evidence for every implemented task — the changed files, the check performed and
+   its result — so the parent can reconcile the DoD and tick `tasks.md`. The checkbox is the
+   parent's, never yours.
 
 ## Pitfalls
 
@@ -69,12 +71,15 @@ Options:
 ## Boundaries
 
 - No `git add` / `commit` / `push` / `reset` / `checkout`.
-- No edits of `proposal.md`, `design.md`, specs, tests or `changes/<id>/test-plan.md`.
+- No edits of `proposal.md`, `design.md`, specs, `tasks.md`, tests or `changes/<id>/test-plan.md`.
+- A requirement that the design, the code or a test contradicts goes back to the parent for
+  `/opsx:update`; never edit the delta specs or `tasks.md` to match the implementation.
 - No UI test runs unless the task says so; no starting or stopping Apache.
 - A denied command is not worked around: name it in the report and continue with independent work.
 
 ## Final report (Russian)
 
-Tasks done; every created and changed file; checks and their results (validators,
-`bsl_check_file`, load log, `/CheckModules`, tests); hand edits and why; denied commands;
-CONFUSION items and open questions.
+Tasks done, each with the evidence that closes it (changed files, check, expected vs actual —
+the parent ticks `tasks.md` from this report); every created and changed file; checks and their
+results (validators, `bsl_check_file`, load log, `/CheckModules`, tests); hand edits and why;
+denied commands; CONFUSION items and open questions.

@@ -1,4 +1,4 @@
-# skd-edit v1.30 — Atomic 1C DCS editor (Python port)
+# skd-edit v1.51 — Atomic 1C DCS editor (Python port)
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 import argparse
 import json
@@ -81,10 +81,16 @@ def local_name(node):
 # ── helpers ──────────────────────────────────────────────────
 
 def esc_xml(s):
+    """Escape an ATTRIBUTE value: & < > and the quote, literal " inside "..." is invalid."""
+    return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+
+
+def esc_xml_text(s):
+    """Escape element text: & < > (the quote is legal here)."""
     return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 
 
-def resolve_query_value(val, base_dir):
+def resolve_text_from_file(val, base_dir):
     if not val.startswith("@"):
         return val
     file_path = val[1:]
@@ -99,7 +105,7 @@ def resolve_query_value(val, base_dir):
         if os.path.exists(c):
             with open(c, 'r', encoding='utf-8-sig') as f:
                 return f.read().rstrip()
-    print(f"Query file not found: {file_path} (searched: {', '.join(candidates)})", file=sys.stderr)
+    print(f"Файл значения не найден: {file_path} (искали: {', '.join(candidates)})", file=sys.stderr)
     sys.exit(1)
 
 
@@ -174,6 +180,17 @@ def resolve_type_str(type_str):
     if not type_str:
         return type_str
 
+    # Forgiving input: a leading prefix arrives pasted from a dump. cfg: always means the
+    # current configuration; a generated dNpM: prefix only before a reference type (with a dot).
+    if type_str.startswith("cfg:"):
+        type_str = type_str[4:]
+    elif "." in type_str and re.match(r'^d\d+p\d+:', type_str):
+        type_str = type_str[type_str.index(":") + 1:]
+    # Tails appended by meta-info for type sets: the generalized metatype and the composition count.
+    type_str = re.sub(r'\s*\((?:все|all)\)\s*$', '', type_str).strip()
+    type_str = re.sub(r'\s*[—-]\s*(?:типов|types):\s*\d+\s*$', '', type_str).strip()
+    type_str = re.sub(r'\s*\((?:типов|types):\s*\d+\)\s*$', '', type_str).strip()
+
     m = re.match(r'^([^(]+)\((.+)\)$', type_str)
     if m:
         base_name = m.group(1).strip()
@@ -196,6 +213,139 @@ def resolve_type_str(type_str):
     if resolved:
         return resolved
     return type_str
+
+
+# ── 3. Shared value helpers ─────────────────────────────────
+
+REF_VALUE_PATTERN = (
+    r'^(Справочник|Перечисление|ПланСчетов|Документ|ПланВидовХарактеристик|ПланВидовРасчета|'
+    r'БизнесПроцесс|Задача|РегистрСведений|ПланОбмена|Catalog|Enum|ChartOfAccounts|Document|'
+    r'ChartOfCharacteristicTypes|ChartOfCalculationTypes|BusinessProcess|Task|InformationRegister|'
+    r'ExchangePlan)\.'
+)
+
+STANDARD_PERIOD_VARIANTS = [
+    "Custom", "Today", "ThisWeek", "ThisTenDays", "ThisMonth", "ThisQuarter", "ThisHalfYear",
+    "ThisYear", "FromBeginningOfThisWeek", "FromBeginningOfThisTenDays", "FromBeginningOfThisMonth",
+    "FromBeginningOfThisQuarter", "FromBeginningOfThisHalfYear", "FromBeginningOfThisYear",
+    "Yesterday", "LastWeek", "LastTenDays", "LastMonth", "LastQuarter", "LastHalfYear", "LastYear",
+    "LastWeekTillSameWeekDay", "LastTenDaysTillSameDayNumber", "LastMonthTillSameDate",
+    "LastQuarterTillSameDate", "LastHalfYearTillSameDate", "LastYearTillSameDate", "Tomorrow",
+    "NextWeek", "NextTenDays", "NextMonth", "NextQuarter", "NextHalfYear", "NextYear",
+    "NextWeekTillSameWeekDay", "NextTenDaysTillSameDayNumber", "NextMonthTillSameDate",
+    "NextQuarterTillSameDate", "NextHalfYearTillSameDate", "NextYearTillSameDate",
+    "TillEndOfThisWeek", "TillEndOfThisTenDays", "TillEndOfThisMonth", "TillEndOfThisQuarter",
+    "TillEndOfThisHalfYear", "TillEndOfThisYear", "Last7Days", "Next7Days", "Month",
+]
+
+
+def test_ref_value_literal(s):
+    """A reference literal in shorthand (Справочник.X.Y, Catalog.X.Y) → DesignTimeValue."""
+    return bool(re.match(REF_VALUE_PATTERN, s or ''))
+
+
+def resolve_standard_period_variant(s):
+    """Period variant in any case → platform spelling; not a variant → None."""
+    for variant in STANDARD_PERIOD_VARIANTS:
+        if variant.lower() == (s or '').lower():
+            return variant
+    return None
+
+
+def parse_primitive_type(type_str, def_digits, def_fraction, def_length):
+    """Parse the DSL primitive type. Returns None (not a primitive), {"error": ...} or qualifiers."""
+    m = re.match(r'^\s*([^\s(]+)\s*(\(.*)?$', type_str or '')
+    if not m:
+        return None
+    kind_map = {
+        'number': 'Number', 'decimal': 'Number', 'numeric': 'Number', 'число': 'Number',
+        'string': 'String', 'строка': 'String',
+        'date': 'Date', 'дата': 'Date', 'datetime': 'DateTime', 'датавремя': 'DateTime',
+        'time': 'Time', 'время': 'Time',
+    }
+    kind = kind_map.get(m.group(1).lower())
+    if not kind:
+        return None
+    bad = {"error": ("Invalid type '%s'. Expected Number, Number(D), Number(D,F), Number(D,F,nonneg), "
+                     "String, String(N), String(N,fixed), Date, DateTime, Time" % type_str)}
+    rest = m.group(2) or ''
+    parts = []
+    if rest:
+        rm = re.match(r'^\((.*)\)\s*$', rest)
+        if not rm:
+            return bad
+        parts = [item.strip().lower() for item in rm.group(1).split(',')]
+    if kind == 'Number':
+        sign = 'Any'
+        if parts and parts[-1] in ('nonneg', 'any'):
+            if parts[-1] == 'nonneg':
+                sign = 'Nonnegative'
+            parts = parts[:-1]
+        if len(parts) > 2:
+            return bad
+        for item in parts:
+            if not re.match(r'^[0-9]{1,9}$', item):
+                return bad
+        digits = int(parts[0]) if len(parts) >= 1 else def_digits
+        fraction = int(parts[1]) if len(parts) >= 2 else (0 if len(parts) == 1 else def_fraction)
+        if digits > 38 or fraction > digits:
+            return bad
+        return {"kind": "Number", "digits": digits, "fraction": fraction, "sign": sign}
+    if kind == 'String':
+        allowed = 'Variable'
+        if len(parts) == 2:
+            if parts[1] in ('fixed', 'fix'):
+                allowed = 'Fixed'
+            elif parts[1] != 'variable':
+                return bad
+        if len(parts) > 2 or (parts and not re.match(r'^[0-9]{1,9}$', parts[0])):
+            return bad
+        length = int(parts[0]) if parts else def_length
+        if allowed == 'Fixed' and length == 0:
+            return bad
+        return {"kind": "String", "length": length, "allowed": allowed}
+    if parts:
+        return bad
+    return {"kind": "Date", "fractions": kind}
+
+
+def get_value_kind_type(type_str):
+    """Value kind for emitters: any primitive spelling → decimal/string/date/dateTime/time."""
+    if not type_str:
+        return type_str
+    prim = parse_primitive_type(type_str, 0, 0, 0)
+    if prim and "error" not in prim:
+        if prim["kind"] == "Number":
+            return "decimal"
+        if prim["kind"] == "String":
+            return "string"
+        if prim["fractions"] == "Date":
+            return "date"
+        if prim["fractions"] == "Time":
+            return "time"
+        return "dateTime"
+    return resolve_type_str(type_str)
+
+
+def strip_inherited_xmlns(raw):
+    """Drop xmlns declarations the parent root already provides; keep the significant ones."""
+    if not raw:
+        return raw
+    root_opening = globals().get("raw_root_opening")
+    if not root_opening:
+        return re.sub(r' xmlns(?::\w+)?="[^"]*"', '', raw)
+    root_ns = {}
+    for match in re.finditer(r'\s+xmlns(?::(\w+))?="([^"]*)"', root_opening):
+        root_ns[match.group(1) or ''] = match.group(2)
+
+    def replace(match):
+        prefix = match.group(1) or ''
+        uri = match.group(2)
+        if prefix in root_ns and root_ns[prefix] == uri:
+            return ''
+        return match.group(0)
+
+    return re.sub(r' xmlns(?::(\w+))?="([^"]*)"', replace, raw)
 
 
 # ── 3. Parsers ──────────────────────────────────────────────
@@ -243,7 +393,7 @@ def read_field_properties(field_el):
         elif ln == "title":
             # Preserve full multi-lang title OuterXml; also extract ru content for compat.
             raw = etree.tostring(ch, encoding="unicode", with_tail=False)
-            raw = re.sub(r' xmlns(?::\w+)?="[^"]*"', "", raw)
+            raw = strip_inherited_xmlns(raw)
             props["_rawTitle"] = raw
             for item in ch:
                 if isinstance(item.tag, str) and local_name(item) == "item":
@@ -262,7 +412,7 @@ def read_field_properties(field_el):
             # expressible via shorthand. Strip xmlns declarations that lxml re-emits when
             # serializing a sub-element (parent context already provides them).
             raw = etree.tostring(ch, encoding="unicode", with_tail=False)
-            raw = re.sub(r' xmlns(?::\w+)?="[^"]*"', "", raw)
+            raw = strip_inherited_xmlns(raw)
             props["_rawValueType"] = raw
             for gc in ch:
                 if isinstance(gc.tag, str) and local_name(gc) == "Type":
@@ -287,7 +437,7 @@ def read_field_properties(field_el):
             # Defense in depth: preserve OuterXml of unknown children so rebuild
             # doesn't silently drop them (custom <editFormat>, <appearance>, etc.).
             raw = etree.tostring(ch, encoding="unicode", with_tail=False)
-            raw = re.sub(r' xmlns(?::\w+)?="[^"]*"', "", raw)
+            raw = strip_inherited_xmlns(raw)
             props["_unknownChildren"].append(raw)
     return props
 
@@ -453,16 +603,16 @@ def parse_filter_shorthand(s):
         result["op"] = op_map.get(op_raw, op_raw)
 
         if val_part and val_part != "_":
-            if val_part in ("true", "false"):
+            if val_part.lower() in ("true", "false"):
                 result["value"] = val_part
                 result["valueType"] = "xs:boolean"
             elif re.match(r'^\d{4}-\d{2}-\d{2}T', val_part):
                 result["value"] = val_part
                 result["valueType"] = "xs:dateTime"
-            elif re.match(r'^\d+(\.\d+)?$', val_part):
+            elif re.match(r'^-?\d+(\.\d+)?$', val_part):
                 result["value"] = val_part
                 result["valueType"] = "xs:decimal"
-            elif re.match(r'^(Перечисление|Справочник|ПланСчетов|Документ|ПланВидовХарактеристик|ПланВидовРасчета)\.', val_part):
+            elif test_ref_value_literal(val_part):
                 result["value"] = val_part
                 result["valueType"] = "dcscor:DesignTimeValue"
             else:
@@ -501,21 +651,20 @@ def parse_data_param_shorthand(s):
     if m:
         result["parameter"] = m.group(1).strip()
         val_str = m.group(2).strip()
-
-        period_variants = [
-            "Custom", "Today", "ThisWeek", "ThisTenDays", "ThisMonth", "ThisQuarter", "ThisHalfYear", "ThisYear",
-            "FromBeginningOfThisWeek", "FromBeginningOfThisTenDays", "FromBeginningOfThisMonth",
-            "FromBeginningOfThisQuarter", "FromBeginningOfThisHalfYear", "FromBeginningOfThisYear",
-            "LastWeek", "LastTenDays", "LastMonth", "LastQuarter", "LastHalfYear", "LastYear",
-            "NextDay", "NextWeek", "NextTenDays", "NextMonth", "NextQuarter", "NextHalfYear", "NextYear",
-            "TillEndOfThisWeek", "TillEndOfThisTenDays", "TillEndOfThisMonth",
-            "TillEndOfThisQuarter", "TillEndOfThisHalfYear", "TillEndOfThisYear",
-        ]
+        # Comma-separated value list; a comma inside a value is quoted.
+        items = parse_value_list(val_str)
+        if len(items) == 1:
+            val_str = items[0]
+        period_variant = resolve_standard_period_variant(val_str)
         # Empty / sentinel — record as "" so caller emits xsi:nil
-        if val_str == "" or val_str == "_" or val_str.lower() == "null":
+        if len(items) >= 2:
+            result["value"] = items
+        elif val_str == "" or val_str == "_" or val_str.lower() == "null":
             result["value"] = ""
-        elif val_str in period_variants:
-            result["value"] = {"variant": val_str}
+        elif period_variant and not re.match(
+                r'^xs:(string|decimal|boolean)$', get_declared_param_type(result["parameter"])):
+            # For a parameter declared string/number/boolean the word-variant stays a string
+            result["value"] = {"variant": period_variant}
         else:
             result["value"] = val_str
     else:
@@ -670,7 +819,9 @@ def split_quoted_csv(s):
             buf.append(ch)
             if ch == in_quote:
                 in_quote = None
-        elif ch in ("'", '"'):
+        elif ch in ("'", '"') and ("".join(buf).strip() == '' or "".join(buf).rstrip().endswith(':')):
+            # A quote opens a value only at the start of an item or after ':' (availableValue
+            # presentation); an apostrophe inside a word (O'Brien) is just a character.
             in_quote = ch
             buf.append(ch)
         elif ch == ',':
@@ -724,7 +875,9 @@ def parse_available_value_list(s):
             if q:
                 if c == q:
                     q = None
-            elif c in ("'", '"'):
+            elif c in ("'", '"') and j == 0:
+                # A quote opens a value only at the start of an item; an apostrophe inside
+                # a word is a character.
                 q = c
             elif c == ':':
                 colon_idx = j
@@ -752,7 +905,7 @@ def build_available_value_fragment(item, declared_type, indent):
         lines.append(f'{indent}\t<presentation xsi:type="v8:LocalStringType">')
         lines.append(f"{indent}\t\t<v8:item>")
         lines.append(f"{indent}\t\t\t<v8:lang>ru</v8:lang>")
-        lines.append(f"{indent}\t\t\t<v8:content>{esc_xml(item['presentation'])}</v8:content>")
+        lines.append(f"{indent}\t\t\t<v8:content>{esc_xml_text(item['presentation'])}</v8:content>")
         lines.append(f"{indent}\t\t</v8:item>")
         lines.append(f"{indent}\t</presentation>")
     lines.append(f"{indent}</availableValue>")
@@ -781,43 +934,31 @@ def build_value_type_xml(type_str, indent):
         lines.append(f"{indent}<v8:Type>xs:boolean</v8:Type>")
         return "\n".join(lines)
 
-    # string, string(N), string(N,fix) — fix → AllowedLength=Fixed
-    m = re.match(r'^string(\((\d+)(,(fix|fixed))?\))?$', type_str)
-    if m:
-        length = m.group(2) if m.group(2) else "0"
-        al = "Fixed" if m.group(4) else "Variable"
-        lines.append(f"{indent}<v8:Type>xs:string</v8:Type>")
-        lines.append(f"{indent}<v8:StringQualifiers>")
-        lines.append(f"{indent}\t<v8:Length>{length}</v8:Length>")
-        lines.append(f"{indent}\t<v8:AllowedLength>{al}</v8:AllowedLength>")
-        lines.append(f"{indent}</v8:StringQualifiers>")
-        return "\n".join(lines)
-
-    # decimal — bare = 10,2; decimal(N) = N,0
-    m = re.match(r'^decimal(\((\d+)(,(\d+))?(,nonneg)?\))?$', type_str)
-    if m:
-        if not m.group(1):
-            digits, fraction, sign = "10", "2", "Any"
+    # Primitives: string / decimal / date / dateTime / time. A bare DCS field type has no
+    # restriction (decimal 0,0, string 0), as in skd-compile.
+    prim = parse_primitive_type(type_str, 0, 0, 0)
+    if prim:
+        if "error" in prim:
+            print(prim["error"], file=sys.stderr)
+            sys.exit(1)
+        if prim["kind"] == "String":
+            lines.append(f"{indent}<v8:Type>xs:string</v8:Type>")
+            lines.append(f"{indent}<v8:StringQualifiers>")
+            lines.append(f"{indent}\t<v8:Length>{prim['length']}</v8:Length>")
+            lines.append(f"{indent}\t<v8:AllowedLength>{prim['allowed']}</v8:AllowedLength>")
+            lines.append(f"{indent}</v8:StringQualifiers>")
+        elif prim["kind"] == "Number":
+            lines.append(f"{indent}<v8:Type>xs:decimal</v8:Type>")
+            lines.append(f"{indent}<v8:NumberQualifiers>")
+            lines.append(f"{indent}\t<v8:Digits>{prim['digits']}</v8:Digits>")
+            lines.append(f"{indent}\t<v8:FractionDigits>{prim['fraction']}</v8:FractionDigits>")
+            lines.append(f"{indent}\t<v8:AllowedSign>{prim['sign']}</v8:AllowedSign>")
+            lines.append(f"{indent}</v8:NumberQualifiers>")
         else:
-            digits = m.group(2)
-            fraction = m.group(4) if m.group(4) else "0"
-            sign = "Nonnegative" if m.group(5) else "Any"
-        lines.append(f"{indent}<v8:Type>xs:decimal</v8:Type>")
-        lines.append(f"{indent}<v8:NumberQualifiers>")
-        lines.append(f"{indent}\t<v8:Digits>{digits}</v8:Digits>")
-        lines.append(f"{indent}\t<v8:FractionDigits>{fraction}</v8:FractionDigits>")
-        lines.append(f"{indent}\t<v8:AllowedSign>{sign}</v8:AllowedSign>")
-        lines.append(f"{indent}</v8:NumberQualifiers>")
-        return "\n".join(lines)
-
-    # date / dateTime / time — all xs:dateTime
-    m = re.match(r'^(date|dateTime|time)$', type_str)
-    if m:
-        fractions = {"date": "Date", "dateTime": "DateTime", "time": "Time"}[type_str]
-        lines.append(f"{indent}<v8:Type>xs:dateTime</v8:Type>")
-        lines.append(f"{indent}<v8:DateQualifiers>")
-        lines.append(f"{indent}\t<v8:DateFractions>{fractions}</v8:DateFractions>")
-        lines.append(f"{indent}</v8:DateQualifiers>")
+            lines.append(f"{indent}<v8:Type>xs:dateTime</v8:Type>")
+            lines.append(f"{indent}<v8:DateQualifiers>")
+            lines.append(f"{indent}\t<v8:DateFractions>{prim['fractions']}</v8:DateFractions>")
+            lines.append(f"{indent}</v8:DateQualifiers>")
         return "\n".join(lines)
 
     if type_str == "StandardPeriod":
@@ -825,14 +966,14 @@ def build_value_type_xml(type_str, indent):
         return "\n".join(lines)
 
     if re.match(r'^(CatalogRef|DocumentRef|EnumRef|ChartOfAccountsRef|ChartOfCharacteristicTypesRef)\.', type_str):
-        lines.append(f'{indent}<v8:Type xmlns:d5p1="http://v8.1c.ru/8.1/data/enterprise/current-config">d5p1:{esc_xml(type_str)}</v8:Type>')
+        lines.append(f'{indent}<v8:Type xmlns:d5p1="http://v8.1c.ru/8.1/data/enterprise/current-config">d5p1:{esc_xml_text(type_str)}</v8:Type>')
         return "\n".join(lines)
 
     if "." in type_str:
-        lines.append(f'{indent}<v8:Type xmlns:d5p1="http://v8.1c.ru/8.1/data/enterprise/current-config">d5p1:{esc_xml(type_str)}</v8:Type>')
+        lines.append(f'{indent}<v8:Type xmlns:d5p1="http://v8.1c.ru/8.1/data/enterprise/current-config">d5p1:{esc_xml_text(type_str)}</v8:Type>')
         return "\n".join(lines)
 
-    lines.append(f"{indent}<v8:Type>{esc_xml(type_str)}</v8:Type>")
+    lines.append(f"{indent}<v8:Type>{esc_xml_text(type_str)}</v8:Type>")
     return "\n".join(lines)
 
 
@@ -852,6 +993,7 @@ def is_empty_value(v):
 
 def build_empty_value_xml(type_str, indent, tag_prefix="", tag_name="value", value_list_allowed=False):
     """Type-aware empty <value> fragment. Returns None when valueListAllowed (omit)."""
+    type_str = get_value_kind_type(type_str)
     if value_list_allowed:
         return None
     t = "" if type_str is None else str(type_str)
@@ -887,7 +1029,7 @@ def build_mltext_xml(tag, text, indent):
         f'{indent}<{tag} xsi:type="v8:LocalStringType">',
         f"{indent}\t<v8:item>",
         f"{indent}\t\t<v8:lang>ru</v8:lang>",
-        f"{indent}\t\t<v8:content>{esc_xml(text)}</v8:content>",
+        f"{indent}\t\t<v8:content>{esc_xml_text(text)}</v8:content>",
         f"{indent}\t</v8:item>",
         f"{indent}</{tag}>",
     ]
@@ -897,7 +1039,7 @@ def build_mltext_xml(tag, text, indent):
 def patch_mltext_ru(raw_outer_xml, new_ru_text, indent):
     """Patch the ru <v8:content> within an existing multi-lang title OuterXml,
     preserving en/uk/etc. siblings. Mirrors PS Patch-MLTextRu."""
-    escaped = esc_xml(new_ru_text)
+    escaped = esc_xml_text(new_ru_text)
     ru_item_pat = r"(<v8:item>\s*<v8:lang>ru</v8:lang>\s*<v8:content>)[^<]*(</v8:content>\s*</v8:item>)"
     if re.search(ru_item_pat, raw_outer_xml):
         return re.sub(ru_item_pat, lambda m: m.group(1) + escaped + m.group(2), raw_outer_xml)
@@ -925,10 +1067,11 @@ def build_restriction_xml(restrict, indent):
     if not restrict:
         return ""
     restrict_map = {"noField": "field", "noFilter": "condition", "noCondition": "condition", "noGroup": "group", "noOrder": "order"}
+    given = [restrict_map.get(r) for r in restrict if restrict_map.get(r)]
     lines = [f"{indent}<useRestriction>"]
-    for r in restrict:
-        xml_name = restrict_map.get(r)
-        if xml_name:
+    # Flags in XSD FieldUseRestriction order (field condition group order), not input order
+    for xml_name in ("field", "condition", "group", "order"):
+        if xml_name in given:
             lines.append(f"{indent}\t<{xml_name}>true</{xml_name}>")
     lines.append(f"{indent}</useRestriction>")
     return "\n".join(lines)
@@ -937,8 +1080,8 @@ def build_restriction_xml(restrict, indent):
 def build_field_fragment(parsed, indent):
     i = indent
     lines = [f'{i}<field xsi:type="DataSetFieldField">']
-    lines.append(f"{i}\t<dataPath>{esc_xml(parsed['dataPath'])}</dataPath>")
-    lines.append(f"{i}\t<field>{esc_xml(parsed['field'])}</field>")
+    lines.append(f"{i}\t<dataPath>{esc_xml_text(parsed['dataPath'])}</dataPath>")
+    lines.append(f"{i}\t<field>{esc_xml_text(parsed['field'])}</field>")
 
     # Title: prefer raw multi-lang OuterXml (preserves en/uk/etc.). When shorthand
     # provides a new ru text different from existing, patch the ru content. Otherwise
@@ -951,25 +1094,42 @@ def build_field_fragment(parsed, indent):
     elif parsed.get("title"):
         lines.append(build_mltext_xml("title", parsed["title"], f"{i}\t"))
 
+    # The rest is collected as (XSD position, xml) and emitted by position: preserved
+    # nodes (attributeUseRestriction, presentationExpression, orderExpression, appearance, …)
+    # land on their place rather than after valueType. Unknown ones go to the end.
+    field_order = XSD_CHILD_ORDER["DataSetFieldField"]
+    parts = []
+
+    def add_part(xml, element_name):
+        rank = field_order.index(element_name) if element_name in field_order else len(field_order)
+        parts.append((rank, len(parts), xml))
+
     if parsed.get("restrict"):
-        lines.append(build_restriction_xml(parsed["restrict"], f"{i}\t"))
+        add_part(build_restriction_xml(parsed["restrict"], f"{i}\t"), "useRestriction")
 
     role_xml = build_role_xml(parsed.get("roles"), f"{i}\t")
     if role_xml:
-        lines.append(role_xml)
+        add_part(role_xml, "role")
 
     if parsed.get("rawValueType"):
         # Preserve original <valueType> verbatim — keeps qualifiers (StringQualifiers,
         # NumberQualifiers, DateQualifiers, …) that aren't expressible via shorthand.
-        lines.append(f"{i}\t" + parsed["rawValueType"])
+        add_part(f"{i}\t" + parsed["rawValueType"], "valueType")
     elif parsed.get("type"):
-        lines.append(f"{i}\t<valueType>")
-        lines.append(build_value_type_xml(parsed["type"], f"{i}\t\t"))
-        lines.append(f"{i}\t</valueType>")
+        vt = [f"{i}\t<valueType>"]
+        vt.append(build_value_type_xml(parsed["type"], f"{i}\t\t"))
+        vt.append(f"{i}\t</valueType>")
+        add_part("\n".join(vt), "valueType")
 
     # Defense in depth: re-emit OuterXml of unknown children captured by Read.
     for raw in (parsed.get("_unknownChildren") or []):
-        lines.append(f"{i}\t" + raw)
+        m = re.match(r'^<(?:[\w.-]+:)?([\w.-]+)', raw)
+        element_name = m.group(1) if m else ""
+        add_part(f"{i}\t" + raw, element_name)
+
+    # Stable sort by position: equal ranks keep the addition order
+    for _rank, _seq, xml in sorted(parts, key=lambda item: (item[0], item[1])):
+        lines.append(xml)
 
     lines.append(f"{i}</field>")
     return "\n".join(lines)
@@ -979,8 +1139,8 @@ def build_total_fragment(parsed, indent):
     i = indent
     lines = [
         f"{i}<totalField>",
-        f"{i}\t<dataPath>{esc_xml(parsed['dataPath'])}</dataPath>",
-        f"{i}\t<expression>{esc_xml(parsed['expression'])}</expression>",
+        f"{i}\t<dataPath>{esc_xml_text(parsed['dataPath'])}</dataPath>",
+        f"{i}\t<expression>{esc_xml_text(parsed['expression'])}</expression>",
         f"{i}</totalField>",
     ]
     return "\n".join(lines)
@@ -990,8 +1150,8 @@ def build_calc_field_fragment(parsed, indent):
     i = indent
     lines = [
         f"{i}<calculatedField>",
-        f"{i}\t<dataPath>{esc_xml(parsed['dataPath'])}</dataPath>",
-        f"{i}\t<expression>{esc_xml(parsed['expression'])}</expression>",
+        f"{i}\t<dataPath>{esc_xml_text(parsed['dataPath'])}</dataPath>",
+        f"{i}\t<expression>{esc_xml_text(parsed['expression'])}</expression>",
     ]
     if parsed.get("title"):
         lines.append(build_mltext_xml("title", parsed["title"], f"{i}\t"))
@@ -1007,15 +1167,21 @@ def build_calc_field_fragment(parsed, indent):
 
 def build_param_value_xml(type_str, value, indent, tag_name="value", tag_ns=""):
     """Return list of XML lines for <value xsi:type=...>...</value>."""
+    type_str = get_value_kind_type(type_str)
     val_str = "" if value is None else str(value)
     open_tag = f"{tag_ns}:{tag_name}" if tag_ns else tag_name
     lines = []
 
     if type_str == "StandardPeriod":
+        period_variant = resolve_standard_period_variant(val_str)
+        if period_variant:
+            val_str = period_variant
         lines.append(f'{indent}<{open_tag} xsi:type="v8:StandardPeriod">')
-        lines.append(f'{indent}\t<v8:variant xsi:type="v8:StandardPeriodVariant">{esc_xml(val_str)}</v8:variant>')
-        lines.append(f"{indent}\t<v8:startDate>0001-01-01T00:00:00</v8:startDate>")
-        lines.append(f"{indent}\t<v8:endDate>0001-01-01T00:00:00</v8:endDate>")
+        lines.append(f'{indent}\t<v8:variant xsi:type="v8:StandardPeriodVariant">{esc_xml_text(val_str)}</v8:variant>')
+        # Dates only for Custom, as the platform and skd-compile write them
+        if val_str == "Custom":
+            lines.append(f"{indent}\t<v8:startDate>0001-01-01T00:00:00</v8:startDate>")
+            lines.append(f"{indent}\t<v8:endDate>0001-01-01T00:00:00</v8:endDate>")
         lines.append(f"{indent}</{open_tag}>")
         return lines
 
@@ -1034,15 +1200,14 @@ def build_param_value_xml(type_str, value, indent, tag_name="value", tag_ns=""):
     else:
         if re.match(r'^\d{4}-\d{2}-\d{2}T', val_str):
             xsi = "xs:dateTime"
-        elif val_str in ("true", "false"):
+        elif val_str.lower() in ("true", "false"):
             xsi = "xs:boolean"
-        elif re.match(r'^(Перечисление|Справочник|ПланСчетов|Документ|ПланВидовХарактеристик|ПланВидовРасчета|БизнесПроцесс|Задача|РегистрСведений|ПланОбмена)\.', val_str) or \
-             re.match(r'^(Catalog|Document|Enum|ChartOfAccounts|ChartOfCharacteristicTypes|ChartOfCalculationTypes|BusinessProcess|Task|InformationRegister|ExchangePlan)\.', val_str):
+        elif test_ref_value_literal(val_str):
             xsi = "dcscor:DesignTimeValue"
         else:
             xsi = "xs:string"
 
-    lines.append(f'{indent}<{open_tag} xsi:type="{xsi}">{esc_xml(val_str)}</{open_tag}>')
+    lines.append(f'{indent}<{open_tag} xsi:type="{xsi}">{esc_xml_text(val_str)}</{open_tag}>')
     return lines
 
 
@@ -1050,7 +1215,7 @@ def build_param_fragment(parsed, indent):
     i = indent
     fragments = []
 
-    lines = [f"{i}<parameter>", f"{i}\t<name>{esc_xml(parsed['name'])}</name>"]
+    lines = [f"{i}<parameter>", f"{i}\t<name>{esc_xml_text(parsed['name'])}</name>"]
 
     if parsed.get("title"):
         lines.append(build_mltext_xml("title", parsed["title"], f"{i}\t"))
@@ -1097,7 +1262,7 @@ def build_param_fragment(parsed, indent):
         # Canonical БСП pattern: title + valueType + value + useRestriction + expression
         # NB: expr автодат собираем в переменную (не в f-string): бэкслеш в \uXXXX
         # внутри {} f-строки — SyntaxError на python < 3.12 (PEP 701). Совместимость с 3.9.
-        expr_start = esc_xml('&' + param_name + '.\u0414\u0430\u0442\u0430\u041d\u0430\u0447\u0430\u043b\u0430')
+        expr_start = esc_xml_text('&' + param_name + '.\u0414\u0430\u0442\u0430\u041d\u0430\u0447\u0430\u043b\u0430')
         b_lines = [
             f"{i}<parameter>",
             f"{i}\t<name>\u0414\u0430\u0442\u0430\u041d\u0430\u0447\u0430\u043b\u0430</name>",
@@ -1112,7 +1277,7 @@ def build_param_fragment(parsed, indent):
         ]
         fragments.append("\n".join(b_lines))
 
-        expr_end = esc_xml('&' + param_name + '.\u0414\u0430\u0442\u0430\u041e\u043a\u043e\u043d\u0447\u0430\u043d\u0438\u044f')
+        expr_end = esc_xml_text('&' + param_name + '.\u0414\u0430\u0442\u0430\u041e\u043a\u043e\u043d\u0447\u0430\u043d\u0438\u044f')
         e_lines = [
             f"{i}<parameter>",
             f"{i}\t<name>\u0414\u0430\u0442\u0430\u041e\u043a\u043e\u043d\u0447\u0430\u043d\u0438\u044f</name>",
@@ -1137,19 +1302,19 @@ def build_filter_item_fragment(parsed, indent):
     if parsed.get("use") is False:
         lines.append(f"{i}\t<dcsset:use>false</dcsset:use>")
 
-    lines.append(f'{i}\t<dcsset:left xsi:type="dcscor:Field">{esc_xml(parsed["field"])}</dcsset:left>')
-    lines.append(f"{i}\t<dcsset:comparisonType>{esc_xml(parsed['op'])}</dcsset:comparisonType>")
+    lines.append(f'{i}\t<dcsset:left xsi:type="dcscor:Field">{esc_xml_text(parsed["field"])}</dcsset:left>')
+    lines.append(f"{i}\t<dcsset:comparisonType>{esc_xml_text(parsed['op'])}</dcsset:comparisonType>")
 
     if parsed.get("value") is not None:
         vt = parsed.get("valueType", "xs:string")
-        lines.append(f'{i}\t<dcsset:right xsi:type="{vt}">{esc_xml(str(parsed["value"]))}</dcsset:right>')
+        lines.append(f'{i}\t<dcsset:right xsi:type="{vt}">{esc_xml_text(str(parsed["value"]))}</dcsset:right>')
 
     if parsed.get("viewMode"):
-        lines.append(f"{i}\t<dcsset:viewMode>{esc_xml(parsed['viewMode'])}</dcsset:viewMode>")
+        lines.append(f"{i}\t<dcsset:viewMode>{esc_xml_text(parsed['viewMode'])}</dcsset:viewMode>")
 
     if parsed.get("userSettingID"):
         uid = new_uuid() if parsed["userSettingID"] == "auto" else parsed["userSettingID"]
-        lines.append(f"{i}\t<dcsset:userSettingID>{esc_xml(uid)}</dcsset:userSettingID>")
+        lines.append(f"{i}\t<dcsset:userSettingID>{esc_xml_text(uid)}</dcsset:userSettingID>")
 
     lines.append(f"{i}</dcsset:item>")
     return "\n".join(lines)
@@ -1174,22 +1339,74 @@ def build_selection_item_fragment(field_name, indent):
             lines.append(f"{i}\t<dcsset:lwsTitle>")
             lines.append(f"{i}\t\t<v8:item>")
             lines.append(f"{i}\t\t\t<v8:lang>ru</v8:lang>")
-            lines.append(f"{i}\t\t\t<v8:content>{esc_xml(title)}</v8:content>")
+            lines.append(f"{i}\t\t\t<v8:content>{esc_xml_text(title)}</v8:content>")
             lines.append(f"{i}\t\t</v8:item>")
             lines.append(f"{i}\t</dcsset:lwsTitle>")
         for item in items:
             lines.append(f'{i}\t<dcsset:item xsi:type="dcsset:SelectedItemField">')
-            lines.append(f"{i}\t\t<dcsset:field>{esc_xml(item)}</dcsset:field>")
+            lines.append(f"{i}\t\t<dcsset:field>{esc_xml_text(item)}</dcsset:field>")
             lines.append(f"{i}\t</dcsset:item>")
         lines.append(f"{i}\t<dcsset:placement>Auto</dcsset:placement>")
         lines.append(f"{i}</dcsset:item>")
         return "\n".join(lines)
     lines = [
         f'{i}<dcsset:item xsi:type="dcsset:SelectedItemField">',
-        f"{i}\t<dcsset:field>{esc_xml(field_name)}</dcsset:field>",
+        f"{i}\t<dcsset:field>{esc_xml_text(field_name)}</dcsset:field>",
         f"{i}</dcsset:item>",
     ]
     return "\n".join(lines)
+
+
+def get_declared_param_type(name):
+    """Primitive type declared by the schema parameter (xs:string/decimal/boolean/dateTime), else ""."""
+    if not name:
+        return ""
+    param_el = find_element_by_child_value(xml_doc, "parameter", "name", name, SCH_NS)
+    if param_el is None:
+        return ""
+    vt_el = find_first_element(param_el, ["valueType"], SCH_NS)
+    if vt_el is None:
+        return ""
+    types = [ch for ch in vt_el if isinstance(ch.tag, str) and local_name(ch) == "Type"]
+    if len(types) != 1:
+        return ""
+    text = (types[0].text or "").strip()
+    match = re.match(r'^(?:\w+:)?(string|decimal|boolean|dateTime)$', text)
+    return "xs:%s" % match.group(1) if match else ""
+
+
+def build_data_param_value_lines(value, vi, decl_type=""):
+    """<dcscor:value> of a data parameter; a list is one element per value, as the platform writes."""
+    lines = []
+    if isinstance(value, dict) and value.get("variant"):
+        lines.append(f'{vi}<dcscor:value xsi:type="v8:StandardPeriod">')
+        lines.append(f'{vi}\t<v8:variant xsi:type="v8:StandardPeriodVariant">{esc_xml_text(value["variant"])}</v8:variant>')
+        # Dates only for Custom, as the platform and skd-compile write them
+        if value["variant"] == "Custom":
+            lines.append(f"{vi}\t<v8:startDate>0001-01-01T00:00:00</v8:startDate>")
+            lines.append(f"{vi}\t<v8:endDate>0001-01-01T00:00:00</v8:endDate>")
+        lines.append(f"{vi}</dcscor:value>")
+    elif is_empty_value(value):
+        lines.append(f'{vi}<dcscor:value xsi:nil="true"/>')
+    else:
+        items = value if isinstance(value, (list, tuple)) else [value]
+        for item in items:
+            text = str(item)
+            if decl_type:
+                # The declared parameter type wins over the value shape
+                if decl_type == "xs:boolean":
+                    text = text.lower()
+                lines.append(f'{vi}<dcscor:value xsi:type="{decl_type}">{esc_xml_text(text)}</dcscor:value>')
+            elif re.match(r'^\d{4}-\d{2}-\d{2}T', text):
+                lines.append(f'{vi}<dcscor:value xsi:type="xs:dateTime">{esc_xml_text(text)}</dcscor:value>')
+            elif text.lower() in ("true", "false"):
+                # Case-insensitive, as skd-compile; xs:boolean is lowercase only
+                lines.append(f'{vi}<dcscor:value xsi:type="xs:boolean">{text.lower()}</dcscor:value>')
+            elif test_ref_value_literal(text):
+                lines.append(f'{vi}<dcscor:value xsi:type="dcscor:DesignTimeValue">{esc_xml_text(text)}</dcscor:value>')
+            else:
+                lines.append(f'{vi}<dcscor:value xsi:type="xs:string">{esc_xml_text(text)}</dcscor:value>')
+    return lines
 
 
 def build_data_param_fragment(parsed, indent):
@@ -1199,31 +1416,18 @@ def build_data_param_fragment(parsed, indent):
     if parsed.get("use") is False:
         lines.append(f"{i}\t<dcscor:use>false</dcscor:use>")
 
-    lines.append(f"{i}\t<dcscor:parameter>{esc_xml(parsed['parameter'])}</dcscor:parameter>")
+    lines.append(f"{i}\t<dcscor:parameter>{esc_xml_text(parsed['parameter'])}</dcscor:parameter>")
 
     if parsed.get("value") is not None:
-        val = parsed["value"]
-        if isinstance(val, dict) and val.get("variant"):
-            lines.append(f'{i}\t<dcscor:value xsi:type="v8:StandardPeriod">')
-            lines.append(f'{i}\t\t<v8:variant xsi:type="v8:StandardPeriodVariant">{esc_xml(val["variant"])}</v8:variant>')
-            lines.append(f"{i}\t\t<v8:startDate>0001-01-01T00:00:00</v8:startDate>")
-            lines.append(f"{i}\t\t<v8:endDate>0001-01-01T00:00:00</v8:endDate>")
-            lines.append(f"{i}\t</dcscor:value>")
-        elif is_empty_value(val):
-            lines.append(f'{i}\t<dcscor:value xsi:nil="true"/>')
-        elif re.match(r'^\d{4}-\d{2}-\d{2}T', str(val)):
-            lines.append(f'{i}\t<dcscor:value xsi:type="xs:dateTime">{esc_xml(str(val))}</dcscor:value>')
-        elif str(val) in ("true", "false"):
-            lines.append(f'{i}\t<dcscor:value xsi:type="xs:boolean">{esc_xml(str(val))}</dcscor:value>')
-        else:
-            lines.append(f'{i}\t<dcscor:value xsi:type="xs:string">{esc_xml(str(val))}</dcscor:value>')
+        lines.extend(build_data_param_value_lines(parsed["value"], f"{i}\t",
+                                                  get_declared_param_type(parsed["parameter"])))
 
     if parsed.get("viewMode"):
-        lines.append(f"{i}\t<dcsset:viewMode>{esc_xml(parsed['viewMode'])}</dcsset:viewMode>")
+        lines.append(f"{i}\t<dcsset:viewMode>{esc_xml_text(parsed['viewMode'])}</dcsset:viewMode>")
 
     if parsed.get("userSettingID"):
         uid = new_uuid() if parsed["userSettingID"] == "auto" else parsed["userSettingID"]
-        lines.append(f"{i}\t<dcsset:userSettingID>{esc_xml(uid)}</dcsset:userSettingID>")
+        lines.append(f"{i}\t<dcsset:userSettingID>{esc_xml_text(uid)}</dcsset:userSettingID>")
 
     lines.append(f"{i}</dcscor:item>")
     return "\n".join(lines)
@@ -1235,7 +1439,7 @@ def build_order_item_fragment(parsed, indent):
         return f'{i}<dcsset:item xsi:type="dcsset:OrderItemAuto"/>'
     lines = [
         f'{i}<dcsset:item xsi:type="dcsset:OrderItemField">',
-        f"{i}\t<dcsset:field>{esc_xml(parsed['field'])}</dcsset:field>",
+        f"{i}\t<dcsset:field>{esc_xml_text(parsed['field'])}</dcsset:field>",
         f"{i}\t<dcsset:orderType>{parsed['direction']}</dcsset:orderType>",
         f"{i}</dcsset:item>",
     ]
@@ -1246,13 +1450,13 @@ def build_data_set_link_fragment(parsed, indent):
     i = indent
     lines = [
         f"{i}<dataSetLink>",
-        f"{i}\t<sourceDataSet>{esc_xml(parsed['source'])}</sourceDataSet>",
-        f"{i}\t<destinationDataSet>{esc_xml(parsed['dest'])}</destinationDataSet>",
-        f"{i}\t<sourceExpression>{esc_xml(parsed['sourceExpr'])}</sourceExpression>",
-        f"{i}\t<destinationExpression>{esc_xml(parsed['destExpr'])}</destinationExpression>",
+        f"{i}\t<sourceDataSet>{esc_xml_text(parsed['source'])}</sourceDataSet>",
+        f"{i}\t<destinationDataSet>{esc_xml_text(parsed['dest'])}</destinationDataSet>",
+        f"{i}\t<sourceExpression>{esc_xml_text(parsed['sourceExpr'])}</sourceExpression>",
+        f"{i}\t<destinationExpression>{esc_xml_text(parsed['destExpr'])}</destinationExpression>",
     ]
     if parsed.get("parameter"):
-        lines.append(f"{i}\t<parameter>{esc_xml(parsed['parameter'])}</parameter>")
+        lines.append(f"{i}\t<parameter>{esc_xml_text(parsed['parameter'])}</parameter>")
     lines.append(f"{i}</dataSetLink>")
     return "\n".join(lines)
 
@@ -1261,9 +1465,9 @@ def build_data_set_query_fragment(parsed, indent):
     i = indent
     lines = [
         f'{i}<dataSet xsi:type="DataSetQuery">',
-        f"{i}\t<name>{esc_xml(parsed['name'])}</name>",
-        f"{i}\t<dataSource>{esc_xml(parsed['dataSource'])}</dataSource>",
-        f"{i}\t<query>{esc_xml(parsed['query'])}</query>",
+        f"{i}\t<name>{esc_xml_text(parsed['name'])}</name>",
+        f"{i}\t<dataSource>{esc_xml_text(parsed['dataSource'])}</dataSource>",
+        f"{i}\t<query>{esc_xml_text(parsed['query'])}</query>",
         f"{i}</dataSet>",
     ]
     return "\n".join(lines)
@@ -1273,7 +1477,7 @@ def build_variant_fragment(parsed, indent):
     i = indent
     lines = [
         f"{i}<settingsVariant>",
-        f"{i}\t<dcsset:name>{esc_xml(parsed['name'])}</dcsset:name>",
+        f"{i}\t<dcsset:name>{esc_xml_text(parsed['name'])}</dcsset:name>",
         build_mltext_xml("dcsset:presentation", parsed["presentation"], f"{i}\t"),
         f'{i}\t<dcsset:settings xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows">',
         f"{i}\t\t<dcsset:selection>",
@@ -1296,11 +1500,11 @@ def build_variant_fragment(parsed, indent):
 
 def _emit_filter_comparison(lines, f, indent):
     lines.append(f'{indent}<dcsset:item xsi:type="dcsset:FilterItemComparison">')
-    lines.append(f'{indent}\t<dcsset:left xsi:type="dcscor:Field">{esc_xml(f["field"])}</dcsset:left>')
-    lines.append(f"{indent}\t<dcsset:comparisonType>{esc_xml(f['op'])}</dcsset:comparisonType>")
+    lines.append(f'{indent}\t<dcsset:left xsi:type="dcscor:Field">{esc_xml_text(f["field"])}</dcsset:left>')
+    lines.append(f"{indent}\t<dcsset:comparisonType>{esc_xml_text(f['op'])}</dcsset:comparisonType>")
     if f.get("value") is not None:
         vt = f.get("valueType", "xs:string")
-        lines.append(f'{indent}\t<dcsset:right xsi:type="{vt}">{esc_xml(str(f["value"]))}</dcsset:right>')
+        lines.append(f'{indent}\t<dcsset:right xsi:type="{vt}">{esc_xml_text(str(f["value"]))}</dcsset:right>')
     lines.append(f"{indent}</dcsset:item>")
 
 
@@ -1312,7 +1516,7 @@ def build_conditional_appearance_item_fragment(parsed, indent):
         lines.append(f"{i}\t<dcsset:selection>")
         for fld in parsed["fields"]:
             lines.append(f"{i}\t\t<dcsset:item>")
-            lines.append(f"{i}\t\t\t<dcsset:field>{esc_xml(fld)}</dcsset:field>")
+            lines.append(f"{i}\t\t\t<dcsset:field>{esc_xml_text(fld)}</dcsset:field>")
             lines.append(f"{i}\t\t</dcsset:item>")
         lines.append(f"{i}\t</dcsset:selection>")
     else:
@@ -1338,21 +1542,21 @@ def build_conditional_appearance_item_fragment(parsed, indent):
     lines.append(f"{i}\t<dcsset:appearance>")
     val = parsed["value"]
     lines.append(f'{i}\t\t<dcscor:item xsi:type="dcsset:SettingsParameterValue">')
-    lines.append(f"{i}\t\t\t<dcscor:parameter>{esc_xml(parsed['param'])}</dcscor:parameter>")
+    lines.append(f"{i}\t\t\t<dcscor:parameter>{esc_xml_text(parsed['param'])}</dcscor:parameter>")
 
     if re.match(r'^(web|style|win):', val):
-        lines.append(f'{i}\t\t\t<dcscor:value xsi:type="v8ui:Color">{esc_xml(val)}</dcscor:value>')
+        lines.append(f'{i}\t\t\t<dcscor:value xsi:type="v8ui:Color">{esc_xml_text(val)}</dcscor:value>')
     elif val in ("true", "false"):
-        lines.append(f'{i}\t\t\t<dcscor:value xsi:type="xs:boolean">{esc_xml(val)}</dcscor:value>')
+        lines.append(f'{i}\t\t\t<dcscor:value xsi:type="xs:boolean">{esc_xml_text(val)}</dcscor:value>')
     elif parsed["param"] in ("Формат", "Текст", "Заголовок"):
         lines.append(f'{i}\t\t\t<dcscor:value xsi:type="v8:LocalStringType">')
         lines.append(f"{i}\t\t\t\t<v8:item>")
         lines.append(f"{i}\t\t\t\t\t<v8:lang>ru</v8:lang>")
-        lines.append(f"{i}\t\t\t\t\t<v8:content>{esc_xml(val)}</v8:content>")
+        lines.append(f"{i}\t\t\t\t\t<v8:content>{esc_xml_text(val)}</v8:content>")
         lines.append(f"{i}\t\t\t\t</v8:item>")
         lines.append(f"{i}\t\t\t</dcscor:value>")
     else:
-        lines.append(f'{i}\t\t\t<dcscor:value xsi:type="xs:string">{esc_xml(val)}</dcscor:value>')
+        lines.append(f'{i}\t\t\t<dcscor:value xsi:type="xs:string">{esc_xml_text(val)}</dcscor:value>')
 
     lines.append(f"{i}\t\t</dcscor:item>")
     lines.append(f"{i}\t</dcsset:appearance>")
@@ -1366,7 +1570,7 @@ def build_structure_item_fragment(item, indent):
     lines = [f'{i}<dcsset:item xsi:type="dcsset:StructureItemGroup">']
 
     if item.get("name"):
-        lines.append(f"{i}\t<dcsset:name>{esc_xml(item['name'])}</dcsset:name>")
+        lines.append(f"{i}\t<dcsset:name>{esc_xml_text(item['name'])}</dcsset:name>")
 
     group_by = item.get("groupBy", [])
     if not group_by:
@@ -1375,7 +1579,7 @@ def build_structure_item_fragment(item, indent):
         lines.append(f"{i}\t<dcsset:groupItems>")
         for field in group_by:
             lines.append(f'{i}\t\t<dcsset:item xsi:type="dcsset:GroupItemField">')
-            lines.append(f"{i}\t\t\t<dcsset:field>{esc_xml(field)}</dcsset:field>")
+            lines.append(f"{i}\t\t\t<dcsset:field>{esc_xml_text(field)}</dcsset:field>")
             lines.append(f"{i}\t\t\t<dcsset:groupType>Items</dcsset:groupType>")
             lines.append(f"{i}\t\t\t<dcsset:periodAdditionType>None</dcsset:periodAdditionType>")
             lines.append(f'{i}\t\t\t<dcsset:periodAdditionBegin xsi:type="xs:dateTime">0001-01-01T00:00:00</dcsset:periodAdditionBegin>')
@@ -1405,17 +1609,17 @@ def build_output_param_fragment(parsed, indent):
     ptype = output_param_types.get(key, "xs:string")
 
     lines = [f'{i}<dcscor:item xsi:type="dcsset:SettingsParameterValue">']
-    lines.append(f"{i}\t<dcscor:parameter>{esc_xml(key)}</dcscor:parameter>")
+    lines.append(f"{i}\t<dcscor:parameter>{esc_xml_text(key)}</dcscor:parameter>")
 
     if ptype == "mltext":
         lines.append(f'{i}\t<dcscor:value xsi:type="v8:LocalStringType">')
         lines.append(f"{i}\t\t<v8:item>")
         lines.append(f"{i}\t\t\t<v8:lang>ru</v8:lang>")
-        lines.append(f"{i}\t\t\t<v8:content>{esc_xml(val)}</v8:content>")
+        lines.append(f"{i}\t\t\t<v8:content>{esc_xml_text(val)}</v8:content>")
         lines.append(f"{i}\t\t</v8:item>")
         lines.append(f"{i}\t</dcscor:value>")
     else:
-        lines.append(f'{i}\t<dcscor:value xsi:type="{ptype}">{esc_xml(val)}</dcscor:value>')
+        lines.append(f'{i}\t<dcscor:value xsi:type="{ptype}">{esc_xml_text(val)}</dcscor:value>')
 
     lines.append(f"{i}</dcscor:item>")
     return "\n".join(lines)
@@ -1537,7 +1741,72 @@ def find_element_by_child_value(container, elem_name, child_name, child_value, n
     return None
 
 
-def set_or_create_child_element(parent, ln, ns_uri, value, indent):
+XSD_CHILD_ORDER = {
+    "settings": ["userFields", "selection", "filter", "dataParameters", "order", "conditionalAppearance",
+                 "outputParameters", "item", "additionalProperties", "itemsViewMode", "itemsUserSettingID",
+                 "itemsUserSettingPresentation"],
+    "StructureItemGroup": ["use", "name", "groupItems", "filter", "order", "selection", "conditionalAppearance",
+                           "outputParameters", "item", "id", "viewMode", "userSettingID",
+                           "userSettingPresentation", "itemsViewMode", "itemsUserSettingID",
+                           "itemsUserSettingPresentation", "groupState"],
+    "StructureItemTable": ["use", "name", "column", "row", "selection", "conditionalAppearance",
+                           "outputParameters", "id", "viewMode", "userSettingID", "userSettingPresentation",
+                           "columnsViewMode", "columnsUserSettingID", "columnsUserSettingPresentation",
+                           "rowsViewMode", "rowsUserSettingID", "rowsUserSettingPresentation"],
+    "StructureItemChart": ["use", "name", "point", "series", "selection", "conditionalAppearance",
+                           "outputParameters", "id", "viewMode", "userSettingID", "userSettingPresentation",
+                           "pointsViewMode", "pointsUserSettingID", "pointsUserSettingPresentation",
+                           "seriesViewMode", "seriesUserSettingID", "seriesUserSettingPresentation"],
+    "DataSetFieldField": ["dataPath", "field", "title", "useRestriction", "attributeUseRestriction", "role",
+                          "presentationExpression", "orderExpression", "inHierarchyDataSet",
+                          "inHierarchyDataSetParameter", "valueType", "appearance", "availableValue",
+                          "inputParameters"],
+}
+
+
+def get_xsd_child_order(container):
+    """Child order by the DCS XSD; the key is the container kind."""
+    if local_name(container) == "settings":
+        return XSD_CHILD_ORDER["settings"]
+    if local_name(container) == "field":
+        return XSD_CHILD_ORDER["DataSetFieldField"]
+    xsi_type = container.get(XSI_TYPE) or ""
+    xsd_type = xsi_type.split(":")[-1] if xsi_type else ""
+    if xsd_type and xsd_type in XSD_CHILD_ORDER:
+        return XSD_CHILD_ORDER[xsd_type]
+    return XSD_CHILD_ORDER["StructureItemGroup"]
+
+
+def find_ordered_insert_ref(container, child_name):
+    """First sibling that comes later by the XSD; None means append at the end."""
+    order = get_xsd_child_order(container)
+    if child_name not in order:
+        return None
+    rank = order.index(child_name)
+    for child in container:
+        if not isinstance(child.tag, str):
+            continue
+        child_rank = order.index(local_name(child)) if local_name(child) in order else -1
+        if child_rank > rank:
+            return child
+    return None
+
+
+def get_ordered_insert_ref(parent, local_name_, order):
+    """Reference element for an explicit order list; None appends at the end."""
+    if not order:
+        return None
+    new_index = order.index(local_name_) if local_name_ in order else -1
+    for child in parent:
+        if not isinstance(child.tag, str):
+            continue
+        child_index = order.index(local_name(child)) if local_name(child) in order else -1
+        if child_index > new_index:
+            return child
+    return None
+
+
+def set_or_create_child_element(parent, ln, ns_uri, value, indent, order=None):
     existing = None
     for ch in parent:
         if isinstance(ch.tag, str) and local_name(ch) == ln and etree.QName(ch.tag).namespace == ns_uri:
@@ -1552,13 +1821,14 @@ def set_or_create_child_element(parent, ln, ns_uri, value, indent):
                 prefix = p
                 break
         qual_name = f"{prefix}:{ln}" if prefix else ln
-        frag_xml = f"{indent}<{qual_name}>{esc_xml(value)}</{qual_name}>"
+        frag_xml = f"{indent}<{qual_name}>{esc_xml_text(value)}</{qual_name}>"
+        ref_node = get_ordered_insert_ref(parent, ln, order)
         nodes = import_fragment(xml_doc, frag_xml)
         for node in nodes:
-            insert_before_element(parent, node, None, indent)
+            insert_before_element(parent, node, ref_node, indent)
 
 
-def set_or_create_child_element_with_attr(parent, ln, ns_uri, value, xsi_type, indent):
+def set_or_create_child_element_with_attr(parent, ln, ns_uri, value, xsi_type, indent, order=None):
     existing = None
     for ch in parent:
         if isinstance(ch.tag, str) and local_name(ch) == ln and etree.QName(ch.tag).namespace == ns_uri:
@@ -1576,10 +1846,11 @@ def set_or_create_child_element_with_attr(parent, ln, ns_uri, value, xsi_type, i
                 break
         qual_name = f"{prefix}:{ln}" if prefix else ln
         type_attr = f' xsi:type="{xsi_type}"' if xsi_type else ""
-        frag_xml = f"{indent}<{qual_name}{type_attr}>{esc_xml(value)}</{qual_name}>"
+        frag_xml = f"{indent}<{qual_name}{type_attr}>{esc_xml_text(value)}</{qual_name}>"
+        ref_node = get_ordered_insert_ref(parent, ln, order)
         nodes = import_fragment(xml_doc, frag_xml)
         for node in nodes:
-            insert_before_element(parent, node, None, indent)
+            insert_before_element(parent, node, ref_node, indent)
 
 
 def get_all_data_sets():
@@ -1748,7 +2019,7 @@ def resolve_variant_settings():
     sys.exit(1)
 
 
-def ensure_settings_child(settings, child_name, after_siblings):
+def ensure_settings_child(settings, child_name):
     el = find_first_element(settings, [child_name], SET_NS)
     if el is not None:
         return el
@@ -1756,20 +2027,7 @@ def ensure_settings_child(settings, child_name, after_siblings):
     indent = get_child_indent(settings)
     frag_xml = f"{indent}<dcsset:{child_name}/>"
     nodes = import_fragment(xml_doc, frag_xml)
-
-    ref_node = None
-    for sib_name in after_siblings:
-        sib = find_first_element(settings, [sib_name], SET_NS)
-        if sib is not None:
-            # Get next element sibling
-            found = False
-            for ch in settings:
-                if found and isinstance(ch.tag, str):
-                    ref_node = ch
-                    break
-                if ch is sib:
-                    found = True
-            break
+    ref_node = find_ordered_insert_ref(settings, child_name)
 
     for node in nodes:
         insert_before_element(settings, node, ref_node, indent)
@@ -1864,7 +2122,7 @@ if operation == "add-field":
         if not no_selection:
             settings = resolve_variant_settings()
             var_name = get_variant_name()
-            selection = ensure_settings_child(settings, "selection", [])
+            selection = ensure_settings_child(settings, "selection")
             existing_sel = find_element_by_child_value(selection, "item", "field", parsed["dataPath"], SET_NS)
             if existing_sel is not None:
                 print(f'[INFO] Field "{parsed["dataPath"]}" already in selection -- skipped')
@@ -1942,7 +2200,7 @@ elif operation == "add-calculated-field":
         if not no_selection:
             settings = resolve_variant_settings()
             var_name = get_variant_name()
-            selection = ensure_settings_child(settings, "selection", [])
+            selection = ensure_settings_child(settings, "selection")
             existing_sel = find_element_by_child_value(selection, "item", "field", parsed["dataPath"], SET_NS)
             if existing_sel is not None:
                 print(f'[INFO] Field "{parsed["dataPath"]}" already in selection -- skipped')
@@ -2025,7 +2283,7 @@ elif operation == "modify-parameter":
             title_frag = None
             if existing_title is not None:
                 raw_title = etree.tostring(existing_title, encoding="unicode", with_tail=False)
-                raw_title = re.sub(r' xmlns(?::\w+)?="[^"]*"', "", raw_title)
+                raw_title = strip_inherited_xmlns(raw_title)
                 if raw_title.count("<v8:item>") > 1:
                     title_frag = child_indent + patch_mltext_ru(raw_title, title_val, child_indent)
                 remove_node_with_whitespace(existing_title)
@@ -2106,7 +2364,7 @@ elif operation == "modify-parameter":
                     ref_node = None
                     if key == "denyIncompleteValues":
                         ref_node = next((ch for ch in param_el if isinstance(ch.tag, str) and local_name(ch) == "use"), None)
-                    frag_xml = f"{child_indent}<{key}>{esc_xml(value)}</{key}>"
+                    frag_xml = f"{child_indent}<{key}>{esc_xml_text(value)}</{key}>"
                     nodes = import_fragment(xml_doc, frag_xml)
                     for node in nodes:
                         insert_before_element(param_el, node, ref_node, child_indent)
@@ -2338,7 +2596,7 @@ elif operation == "add-filter":
     var_name = get_variant_name()
     for val in values:
         parsed = parse_filter_shorthand(val)
-        filter_el = ensure_settings_child(settings, "filter", ["selection"])
+        filter_el = ensure_settings_child(settings, "filter")
         filter_indent = get_container_child_indent(filter_el)
         frag_xml = build_filter_item_fragment(parsed, filter_indent)
         nodes = import_fragment(xml_doc, frag_xml)
@@ -2351,7 +2609,7 @@ elif operation == "add-dataParameter":
     var_name = get_variant_name()
     for val in values:
         parsed = parse_data_param_shorthand(val)
-        dp_el = ensure_settings_child(settings, "dataParameters", ["outputParameters", "conditionalAppearance", "order", "filter", "selection"])
+        dp_el = ensure_settings_child(settings, "dataParameters")
         dp_indent = get_container_child_indent(dp_el)
         frag_xml = build_data_param_fragment(parsed, dp_indent)
         nodes = import_fragment(xml_doc, frag_xml)
@@ -2364,7 +2622,7 @@ elif operation == "add-order":
     var_name = get_variant_name()
     for val in values:
         parsed = parse_order_shorthand(val)
-        order_el = ensure_settings_child(settings, "order", ["filter", "selection"])
+        order_el = ensure_settings_child(settings, "order")
         order_indent = get_container_child_indent(order_el)
 
         if parsed["field"] == "Auto":
@@ -2421,7 +2679,7 @@ elif operation == "add-selection":
         else:
             target_el = settings
 
-        selection = ensure_settings_child(target_el, "selection", [])
+        selection = ensure_settings_child(target_el, "selection")
 
         # Dedup: skip if SelectedItemAuto already exists
         if field_name == "Auto":
@@ -2452,7 +2710,7 @@ elif operation == "set-query":
     if query_el is None:
         print(f"No <query> element found in dataset '{ds_name}'", file=sys.stderr)
         sys.exit(1)
-    query_el.text = resolve_query_value(value_arg, query_base_dir)
+    query_el.text = resolve_text_from_file(value_arg, query_base_dir)
     dirty = True; print(f'[OK] Query replaced in dataset "{ds_name}"')
 
 elif operation == "patch-query":
@@ -2493,7 +2751,7 @@ elif operation == "set-outputParameter":
     var_name = get_variant_name()
     for val in values:
         parsed = parse_output_param_shorthand(val)
-        output_el = ensure_settings_child(settings, "outputParameters", ["conditionalAppearance", "order", "filter", "selection"])
+        output_el = ensure_settings_child(settings, "outputParameters")
         output_indent = get_container_child_indent(output_el)
 
         existing_param = find_element_by_child_value(output_el, "item", "parameter", parsed["key"], COR_NS)
@@ -2519,7 +2777,8 @@ elif operation == "set-structure":
     struct_items = parse_structure_shorthand(value_arg)
     settings_indent = get_child_indent(settings)
 
-    ref_node = find_first_element(settings, ["outputParameters", "dataParameters", "conditionalAppearance", "order", "filter", "selection", "item"], SET_NS)
+    # Place by XSD: after outputParameters and other blocks, before additionalProperties/itemsViewMode
+    ref_node = find_ordered_insert_ref(settings, "item")
 
     for struct_item in struct_items:
         frag_xml = build_structure_item_fragment(struct_item, settings_indent)
@@ -2594,7 +2853,7 @@ elif operation == "modify-structure":
         for field in t["groupBy"]:
             lines = [
                 f'{item_indent}<dcsset:item xsi:type="dcsset:GroupItemField">',
-                f'{item_indent}\t<dcsset:field>{esc_xml(field)}</dcsset:field>',
+                f'{item_indent}\t<dcsset:field>{esc_xml_text(field)}</dcsset:field>',
                 f'{item_indent}\t<dcsset:groupType>Items</dcsset:groupType>',
                 f'{item_indent}\t<dcsset:periodAdditionType>None</dcsset:periodAdditionType>',
                 f'{item_indent}\t<dcsset:periodAdditionBegin xsi:type="xs:dateTime">0001-01-01T00:00:00</dcsset:periodAdditionBegin>',
@@ -2640,7 +2899,7 @@ elif operation == "add-dataSetLink":
 elif operation == "add-dataSet":
     child_indent = get_child_indent(xml_doc)
     parsed = parse_data_set_shorthand(value_arg)
-    parsed["query"] = resolve_query_value(parsed["query"], query_base_dir)
+    parsed["query"] = resolve_text_from_file(parsed["query"], query_base_dir)
 
     if not parsed["name"]:
         count = sum(1 for ch in xml_doc if isinstance(ch.tag, str) and local_name(ch) == "dataSet" and etree.QName(ch.tag).namespace == SCH_NS)
@@ -2723,7 +2982,7 @@ elif operation == "add-conditionalAppearance":
     var_name = get_variant_name()
     for val in values:
         parsed = parse_conditional_appearance_shorthand(val)
-        ca_el = ensure_settings_child(settings, "conditionalAppearance", ["outputParameters", "order", "filter", "selection"])
+        ca_el = ensure_settings_child(settings, "conditionalAppearance")
         ca_indent = get_container_child_indent(ca_el)
         frag_xml = build_conditional_appearance_item_fragment(parsed, ca_indent)
         nodes = import_fragment(xml_doc, frag_xml)
@@ -2797,15 +3056,21 @@ elif operation == "modify-filter":
             continue
 
         item_indent = get_child_indent(filter_item)
-        set_or_create_child_element(filter_item, "comparisonType", SET_NS, parsed["op"], item_indent)
+        filter_child_order = ["use", "left", "comparisonType", "right", "presentation", "viewMode",
+                              "userSettingID", "userSettingPresentation"]
+        # Update comparisonType
+        set_or_create_child_element(filter_item, "comparisonType", SET_NS, parsed["op"], item_indent,
+                                    filter_child_order)
 
+        # Update right value
         if parsed.get("value") is not None:
             vt = parsed.get("valueType", "xs:string")
-            set_or_create_child_element_with_attr(filter_item, "right", SET_NS, str(parsed["value"]), vt, item_indent)
+            set_or_create_child_element_with_attr(filter_item, "right", SET_NS, str(parsed["value"]), vt,
+                                                  item_indent, filter_child_order)
 
         # Update use (only when explicitly set via @off / @on)
         if parsed.get("use") is False:
-            set_or_create_child_element(filter_item, "use", SET_NS, "false", item_indent)
+            set_or_create_child_element(filter_item, "use", SET_NS, "false", item_indent, filter_child_order)
         elif parsed.get("use") is True:
             # @on: remove existing use=false if any
             for ch in filter_item:
@@ -2815,11 +3080,13 @@ elif operation == "modify-filter":
                     break
 
         if parsed.get("viewMode"):
-            set_or_create_child_element(filter_item, "viewMode", SET_NS, parsed["viewMode"], item_indent)
+            set_or_create_child_element(filter_item, "viewMode", SET_NS, parsed["viewMode"], item_indent,
+                                        filter_child_order)
 
         if parsed.get("userSettingID"):
             uid = new_uuid() if parsed["userSettingID"] == "auto" else parsed["userSettingID"]
-            set_or_create_child_element(filter_item, "userSettingID", SET_NS, uid, item_indent)
+            set_or_create_child_element(filter_item, "userSettingID", SET_NS, uid, item_indent,
+                                        filter_child_order)
 
         dirty = True; print(f'[OK] Filter "{parsed["field"]}" modified in variant "{var_name}"')
 
@@ -2839,41 +3106,43 @@ elif operation == "modify-dataParameter":
             continue
 
         item_indent = get_child_indent(dp_item)
+        dp_child_order = ["use", "parameter", "value", "viewMode", "userSettingID", "userSettingPresentation"]
 
         if parsed.get("value") is not None:
-            existing_val = None
+            # Remove ALL previous values (a list has several)
+            existing_values = []
+            parameter_el = None
             for ch in dp_item:
-                if isinstance(ch.tag, str) and local_name(ch) == "value" and etree.QName(ch.tag).namespace == COR_NS:
-                    existing_val = ch
-                    break
-            if existing_val is not None:
-                remove_node_with_whitespace(existing_val)
+                if not isinstance(ch.tag, str) or etree.QName(ch.tag).namespace != COR_NS:
+                    continue
+                if local_name(ch) == "value":
+                    existing_values.append(ch)
+                elif local_name(ch) == "parameter":
+                    parameter_el = ch
+            for existing in existing_values:
+                remove_node_with_whitespace(existing)
 
-            val_lines = []
-            pv = parsed["value"]
-            if isinstance(pv, dict) and pv.get("variant"):
-                val_lines.append(f'{item_indent}<dcscor:value xsi:type="v8:StandardPeriod">')
-                val_lines.append(f'{item_indent}\t<v8:variant xsi:type="v8:StandardPeriodVariant">{esc_xml(pv["variant"])}</v8:variant>')
-                val_lines.append(f"{item_indent}\t<v8:startDate>0001-01-01T00:00:00</v8:startDate>")
-                val_lines.append(f"{item_indent}\t<v8:endDate>0001-01-01T00:00:00</v8:endDate>")
-                val_lines.append(f"{item_indent}</dcscor:value>")
-            elif is_empty_value(pv):
-                val_lines.append(f'{item_indent}<dcscor:value xsi:nil="true"/>')
-            elif re.match(r'^\d{4}-\d{2}-\d{2}T', str(pv)):
-                val_lines.append(f'{item_indent}<dcscor:value xsi:type="xs:dateTime">{esc_xml(str(pv))}</dcscor:value>')
-            elif str(pv) in ("true", "false"):
-                val_lines.append(f'{item_indent}<dcscor:value xsi:type="xs:boolean">{esc_xml(str(pv))}</dcscor:value>')
-            else:
-                val_lines.append(f'{item_indent}<dcscor:value xsi:type="xs:string">{esc_xml(str(pv))}</dcscor:value>')
+            # New values go right after <dcscor:parameter>: by schema value comes before
+            # viewMode/userSettingID
+            ref_node = None
+            if parameter_el is not None:
+                found = False
+                for ch in dp_item:
+                    if found and isinstance(ch.tag, str):
+                        ref_node = ch
+                        break
+                    if ch is parameter_el:
+                        found = True
 
-            val_xml = "\n".join(val_lines)
+            val_xml = "\n".join(build_data_param_value_lines(
+                parsed["value"], item_indent, get_declared_param_type(parsed["parameter"])))
             val_nodes = import_fragment(xml_doc, val_xml)
             for node in val_nodes:
-                insert_before_element(dp_item, node, None, item_indent)
+                insert_before_element(dp_item, node, ref_node, item_indent)
 
         # Update use (only when explicitly set via @off / @on)
         if parsed.get("use") is False:
-            set_or_create_child_element(dp_item, "use", COR_NS, "false", item_indent)
+            set_or_create_child_element(dp_item, "use", COR_NS, "false", item_indent, dp_child_order)
         elif parsed.get("use") is True:
             # @on: remove existing use=false if any
             for ch in dp_item:
@@ -2883,11 +3152,12 @@ elif operation == "modify-dataParameter":
                     break
 
         if parsed.get("viewMode"):
-            set_or_create_child_element(dp_item, "viewMode", SET_NS, parsed["viewMode"], item_indent)
+            set_or_create_child_element(dp_item, "viewMode", SET_NS, parsed["viewMode"], item_indent,
+                                        dp_child_order)
 
         if parsed.get("userSettingID"):
             uid = new_uuid() if parsed["userSettingID"] == "auto" else parsed["userSettingID"]
-            set_or_create_child_element(dp_item, "userSettingID", SET_NS, uid, item_indent)
+            set_or_create_child_element(dp_item, "userSettingID", SET_NS, uid, item_indent, dp_child_order)
 
         dirty = True; print(f'[OK] DataParameter "{parsed["parameter"]}" modified in variant "{var_name}"')
 
@@ -2988,7 +3258,7 @@ elif operation == "set-field-role":
                 if ln in kv_keys:
                     continue
                 raw = etree.tostring(gc, encoding="unicode", with_tail=False)
-                raw = re.sub(r' xmlns(?::\w+)?="[^"]*"', "", raw)
+                raw = strip_inherited_xmlns(raw)
                 preserved_role_children.append(raw)
             remove_node_with_whitespace(old_role)
 
@@ -3006,13 +3276,14 @@ elif operation == "set-field-role":
             else:
                 lines.append(f"{field_indent}\t<dcscom:{flag}>true</dcscom:{flag}>")
         for k, v in kv:
-            lines.append(f"{field_indent}\t<dcscom:{k}>{esc_xml(v)}</dcscom:{k}>")
+            lines.append(f"{field_indent}\t<dcscom:{k}>{esc_xml_text(v)}</dcscom:{k}>")
         for raw in preserved_role_children:
             lines.append(f"{field_indent}\t" + raw)
         lines.append(f"{field_indent}</role>")
         frag_xml = "\n".join(lines)
 
-        ref_node = next((ch for ch in field_el if isinstance(ch.tag, str) and local_name(ch) in ("valueType", "inputParameters") and etree.QName(ch.tag).namespace == SCH_NS), None)
+        # Place by XSD: after attributeUseRestriction, before presentationExpression/orderExpression/valueType
+        ref_node = find_ordered_insert_ref(field_el, "role")
         for node in import_fragment(xml_doc, frag_xml):
             insert_before_element(field_el, node, ref_node, field_indent)
 
@@ -3265,9 +3536,14 @@ xml_bytes = xml_bytes.replace(b"<?xml version='1.0' encoding='UTF-8'?>", b'<?xml
 xml_text = xml_bytes.decode("utf-8")
 if raw_root_opening:
     xml_text = re.sub(r"<DataCompositionSchema\b[^>]*>", lambda m: raw_root_opening, xml_text, count=1, flags=re.DOTALL)
-# Normalize self-closing tags: lxml writes `<foo bar="x"/>` already (no space), but be
-# defensive — strip any space before `/>` so PS and PY ports stay byte-equivalent.
-xml_text = re.sub(r"(?<=\S) />", "/>", xml_text)
+# Empty element: lxml writes `<a />`, the Designer writes `<a/>`. Inside CDATA / a
+# comment / a processing instruction ` />` can be content (`>` is not escaped there),
+# so those branches come first and are returned as is.
+def _compact_empty_tag(match):
+    return "/>" if match.group(0) == " />" else match.group(0)
+
+
+xml_text = re.sub(r'(?s)<!\[CDATA\[.*?\]\]>|<!--.*?-->|<\?.*?\?>|(?<=\S) />', _compact_empty_tag, xml_text)
 
 # Normalize line endings to match source.
 if line_ending == "\r\n":
@@ -3277,7 +3553,8 @@ else:
 xml_bytes = xml_text.encode("utf-8")
 
 if not xml_bytes.endswith(b"\n"):
-    xml_bytes += b"\n"
+    # A new file gets the dump canon; an edit keeps the target file's EOL style
+    xml_bytes += b"\r\n" if line_ending == "\r\n" else b"\n"
 with open(resolved_path, "wb") as f:
     f.write(b'\xef\xbb\xbf')
     f.write(xml_bytes)

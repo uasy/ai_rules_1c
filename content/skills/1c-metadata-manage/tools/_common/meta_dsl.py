@@ -480,5 +480,3 @@ def build_fill_value_explicit_xml(type_str, spec):
     if r["Text"] == "" and r["XsiType"] == "xs:string":
         return '<FillValue xsi:type="xs:string"/>'
     return f'<FillValue xsi:type="{r["XsiType"]}">{esc_xml_text(r["Text"])}</FillValue>'
-
-

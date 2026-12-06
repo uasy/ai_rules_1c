@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# skd-decompile v0.91 — Decompile 1C DCS Template.xml to JSON DSL (draft)
+# skd-decompile v0.109 — Decompile 1C DCS Template.xml to JSON DSL (draft)
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 import argparse
 import os
@@ -521,6 +521,9 @@ def get_one_type_shorthand(type_node, qual_number, qual_string, qual_date):
                     sign_suf = ''
                     if sign == 'Nonnegative':
                         sign_suf = ',nonneg'
+                    # Bare decimal in skd-compile is 0,0 (no restriction); the rest is explicit
+                    if d == 0 and f == 0 and not sign_suf:
+                        return 'decimal'
                     if f == 0:
                         return "decimal(%d%s)" % (d, sign_suf)
                     if sign_suf:
@@ -724,6 +727,19 @@ def read_input_parameters(parent_node):
                         cpl_entry['mode'] = mode
                     cpl.append(cpl_entry)
                 entry['choiceParameterLinks'] = cpl
+            elif v_type == 'TypeLink':
+                # Type link: field + link item number (both optional)
+                type_link = {}
+                link_field = get_text(val, "dcscor:field")
+                link_item = get_text(val, "dcscor:linkItem")
+                if link_field:
+                    type_link['field'] = link_field
+                if link_item:
+                    if re.match(r'^-?\d+$', link_item):
+                        type_link['linkItem'] = int(link_item)
+                    else:
+                        type_link['linkItem'] = link_item
+                entry['typeLink'] = type_link
             elif v_type == 'LocalStringType':
                 ml = get_ml_text(val)
                 entry['value'] = ml if ml else ''
@@ -793,26 +809,7 @@ def build_field(field_node, loc):
     av_nodes = field_node.select_nodes("r:availableValue")
     available_values = []
     for av in av_nodes:
-        av_vn = av.select_single_node("r:value")
-        av_pn = av.select_single_node("r:presentation")
-        av_entry = {}
-        if av_vn:
-            av_type = get_local_xsi_type(av_vn)
-            av_text = av_vn.inner_text
-            if av_type == 'boolean':
-                av_entry['value'] = (av_text == 'true')
-            elif av_type == 'decimal':
-                if re.match(r'^-?\d+$', av_text or ''):
-                    av_entry['value'] = int(av_text)
-                else:
-                    av_entry['value'] = float(av_text)
-            else:
-                av_entry['value'] = av_text
-        if av_pn:
-            av_pres = get_ml_text(av_pn)
-            if av_pres:
-                av_entry['presentation'] = av_pres
-        available_values.append(av_entry)
+        available_values.append(convert_to_available_value_entry(av))
 
     role_in_string = role_rendered and role_rendered['isString']
     needs_object = bool(title) or bool(appearance) or bool(pres_expr) or isinstance(type_short, list) \
@@ -871,9 +868,12 @@ def build_calc_field(cf_node, loc):
     restrict_tokens = get_restriction_tokens(cf_node.select_single_node("r:useRestriction"))
     app_node = cf_node.select_single_node("r:appearance")
     appearance = get_appearance_dict(app_node)
+    available_values = []
+    for av in cf_node.select_nodes("r:availableValue"):
+        available_values.append(convert_to_available_value_entry(av))
 
     title_needs_object = isinstance(title, dict) or isinstance(type_short, list)
-    needs_object = bool(appearance) or title_needs_object
+    needs_object = bool(appearance) or title_needs_object or (len(available_values) > 0)
 
     if not needs_object:
         s = data_path
@@ -898,6 +898,8 @@ def build_calc_field(cf_node, loc):
         obj['restrict'] = [re.sub(r'^#', '', t) for t in restrict_tokens]
     if appearance:
         obj['appearance'] = appearance
+    if len(available_values) > 0:
+        obj['availableValues'] = available_values
     return obj
 
 
@@ -933,6 +935,190 @@ def get_standard_period_variant(value_node):
     return None
 
 
+# --- 3a-2. Shorthand helpers (kept in sync with skd-compile / skd-edit) ---
+
+STANDARD_PERIOD_VARIANTS = [
+    "Custom", "Today", "ThisWeek", "ThisTenDays", "ThisMonth", "ThisQuarter", "ThisHalfYear",
+    "ThisYear", "FromBeginningOfThisWeek", "FromBeginningOfThisTenDays", "FromBeginningOfThisMonth",
+    "FromBeginningOfThisQuarter", "FromBeginningOfThisHalfYear", "FromBeginningOfThisYear",
+    "Yesterday", "LastWeek", "LastTenDays", "LastMonth", "LastQuarter", "LastHalfYear", "LastYear",
+    "LastWeekTillSameWeekDay", "LastTenDaysTillSameDayNumber", "LastMonthTillSameDate",
+    "LastQuarterTillSameDate", "LastHalfYearTillSameDate", "LastYearTillSameDate", "Tomorrow",
+    "NextWeek", "NextTenDays", "NextMonth", "NextQuarter", "NextHalfYear", "NextYear",
+    "NextWeekTillSameWeekDay", "NextTenDaysTillSameDayNumber", "NextMonthTillSameDate",
+    "NextQuarterTillSameDate", "NextHalfYearTillSameDate", "NextYearTillSameDate",
+    "TillEndOfThisWeek", "TillEndOfThisTenDays", "TillEndOfThisMonth", "TillEndOfThisQuarter",
+    "TillEndOfThisHalfYear", "TillEndOfThisYear", "Last7Days", "Next7Days", "Month",
+]
+
+SHORTHAND_KEYWORDS = set(STANDARD_PERIOD_VARIANTS) | {"true", "false"}
+
+REF_VALUE_PATTERN = (
+    r'^(Справочник|Перечисление|ПланСчетов|Документ|ПланВидовХарактеристик|ПланВидовРасчета|'
+    r'БизнесПроцесс|Задача|РегистрСведений|ПланОбмена|Catalog|Enum|ChartOfAccounts|Document|'
+    r'ChartOfCharacteristicTypes|ChartOfCalculationTypes|BusinessProcess|Task|InformationRegister|'
+    r'ExchangePlan)\.'
+)
+
+_COMPILE_ROOT_PREFIXES = {
+    'http://www.w3.org/2001/XMLSchema': 'xs',
+    'http://www.w3.org/2001/XMLSchema-instance': 'xsi',
+    'http://v8.1c.ru/8.1/data/core': 'v8',
+    'http://v8.1c.ru/8.1/data/ui': 'v8ui',
+    'http://v8.1c.ru/8.1/data-composition-system/common': 'dcscom',
+    'http://v8.1c.ru/8.1/data-composition-system/core': 'dcscor',
+    'http://v8.1c.ru/8.1/data-composition-system/settings': 'dcsset',
+}
+
+
+def test_ref_value_literal(s):
+    """A reference value in shorthand (Справочник.X.Y, Catalog.X.Y) → DesignTimeValue."""
+    return bool(re.match(REF_VALUE_PATTERN, s or ''))
+
+
+def test_shorthand_unsafe(s):
+    """A string that shorthand cannot carry as is."""
+    return (s != s.strip() or bool(re.search(r'[@\[\]]', s)) or s == '_'
+            or s.lower() == 'null')
+
+
+def format_value_list_shorthand(items):
+    """Value list → "a, b, 'c, d'" for shorthand; None when not expressible."""
+    parts = []
+    for item in items:
+        if isinstance(item, str):
+            text = item
+        elif isinstance(item, bool):
+            return None
+        elif isinstance(item, (int, float)):
+            text = _fmt_number(item)
+        else:
+            return None
+        if text == '' or test_shorthand_unsafe(text) or "'" in text or '"' in text:
+            return None
+        if not isinstance(item, str) and re.search(r'[eE]', text):
+            return None
+        if ',' in text:
+            text = "'%s'" % text
+        parts.append(text)
+    return ', '.join(parts)
+
+
+def format_scalar_shorthand(s, as_string=False):
+    """A single value for shorthand; None when shorthand cannot express it."""
+    if len(s) >= 2 and s[0] in ("'", '"') and s[-1] == s[0]:
+        return None
+    if test_shorthand_unsafe(s):
+        return None
+    if as_string and (s.lower() in {v.lower() for v in SHORTHAND_KEYWORDS}
+                      or re.match(r'^\d{4}-\d{2}-\d{2}T', s)
+                      or test_ref_value_literal(s)):
+        return None
+    if ',' in s:
+        if "'" in s:
+            return None
+        return "'%s'" % s
+    return s
+
+
+def convert_to_list_item_value(val_node):
+    """<value>/<dcscor:value> list item → typed JSON value; xsi:nil → None."""
+    if val_node.get_attribute("nil", NS_XSI) == 'true':
+        return None
+    v_type = get_local_xsi_type(val_node)
+    text = val_node.inner_text
+    if v_type == 'boolean':
+        return text == 'true'
+    if v_type == 'decimal':
+        if re.match(r'^-?\d{1,18}$', text or ''):
+            return int(text)
+        if re.match(r'^-?\d+$', text or ''):
+            return int(text)
+        return float(text)
+    return text
+
+
+def test_same_value_list(a, b):
+    """Value lists are equal element-wise: JSON type and text (ordinal)."""
+    if not isinstance(a, list) or not isinstance(b, list) or len(a) != len(b):
+        return False
+    for left, right in zip(a, b):
+        if left is None or right is None:
+            if (left is None) != (right is None):
+                return False
+            continue
+        if type(left) is not type(right):
+            return False
+        if str(left) != str(right):
+            return False
+    return True
+
+
+def convert_to_standard_period_object(val_node):
+    """Standard{Period,BeginningDate} value → {variant[, date | startDate, endDate]}."""
+    obj = {'variant': get_text(val_node, "v8:variant")}
+    if obj['variant'] != 'Custom':
+        return obj
+    if get_local_xsi_type(val_node) == 'StandardBeginningDate':
+        date = get_text(val_node, "v8:date")
+        # date is required: without it Custom is read as StandardPeriod
+        obj['date'] = date if date else '0001-01-01T00:00:00'
+    else:
+        start = get_text(val_node, "v8:startDate")
+        end = get_text(val_node, "v8:endDate")
+        if start:
+            obj['startDate'] = start
+        if end:
+            obj['endDate'] = end
+    return obj
+
+
+def get_dsl_value_type(val_node):
+    """xsi:type of a value for the DSL valueType: root prefix as a string, foreign as {uri, name}."""
+    raw = val_node.get_attribute("type", NS_XSI)
+    match = re.match(r'^([^:]+):(.+)$', raw or '')
+    if not match:
+        return raw
+    uri = val_node.get_namespace_of_prefix(match.group(1))
+    if not uri:
+        return raw
+    root_prefix = _COMPILE_ROOT_PREFIXES.get(uri)
+    if root_prefix:
+        return "%s:%s" % (root_prefix, match.group(2))
+    return {'uri': uri, 'name': match.group(2)}
+
+
+def convert_to_available_value_entry(av, is_param=False):
+    """<availableValue> of a field, calculated field or parameter → JSON entry."""
+    value_node = av.select_single_node("r:value")
+    presentation_node = av.select_single_node("r:presentation")
+    entry = {}
+    if value_node:
+        v_type = get_local_xsi_type(value_node)
+        if v_type in ('StandardPeriod', 'StandardBeginningDate'):
+            entry['value'] = convert_to_standard_period_object(value_node)
+        else:
+            value = convert_to_list_item_value(value_node)
+            entry['value'] = value
+            if isinstance(value, str):
+                dsl_type = get_dsl_value_type(value_node)
+                if test_ref_value_literal(value):
+                    inferred = 'dcscor:DesignTimeValue'
+                elif not is_param and re.match(r'^\d{4}-\d{2}-\d{2}T', value):
+                    inferred = 'xs:dateTime'
+                else:
+                    inferred = 'xs:string'
+                stripped = value.strip()
+                looks_empty = is_param and (stripped == '' or stripped == '_' or stripped.lower() == 'null')
+                if dsl_type and (looks_empty or not (isinstance(dsl_type, str) and dsl_type == inferred)):
+                    entry['valueType'] = dsl_type
+    if presentation_node:
+        presentation = get_ml_text(presentation_node)
+        if presentation:
+            entry['presentation'] = presentation
+    return entry
+
+
 # Build parameter → shorthand or object form
 def build_parameter(p_node, loc):
     name = get_text(p_node, "r:name")
@@ -945,20 +1131,8 @@ def build_parameter(p_node, loc):
     value_display = None
     value_is_nil = False
     if len(value_nodes) > 1:
-        value_arr = []
-        for vn in value_nodes:
-            vt = get_local_xsi_type(vn)
-            v_txt = vn.inner_text
-            if vt == 'boolean':
-                value_arr.append(v_txt == 'true')
-            elif vt == 'decimal':
-                if re.match(r'^-?\d+$', v_txt or ''):
-                    value_arr.append(int(v_txt))
-                else:
-                    value_arr.append(float(v_txt))
-            else:
-                value_arr.append(v_txt)
-        value_display = value_arr
+        # Multi-value (default list for a list parameter)
+        value_display = [convert_to_list_item_value(vn) for vn in value_nodes]
     elif len(value_nodes) == 1:
         value_node = value_nodes[0]
         nil = value_node.get_attribute("nil", NS_XSI)
@@ -1001,24 +1175,7 @@ def build_parameter(p_node, loc):
     av_nodes = p_node.select_nodes("r:availableValue")
     available_values = []
     for av in av_nodes:
-        av_val_node = av.select_single_node("r:value")
-        av_pres_node = av.select_single_node("r:presentation")
-        av_entry = {}
-        if av_val_node:
-            av_type = get_local_xsi_type(av_val_node)
-            av_text = av_val_node.inner_text
-            if av_type == 'boolean':
-                av_entry['value'] = (av_text == 'true')
-            elif av_type == 'decimal':
-                if re.match(r'^-?\d+$', av_text or ''):
-                    av_entry['value'] = int(av_text)
-                else:
-                    av_entry['value'] = float(av_text)
-            else:
-                av_entry['value'] = av_text
-        if av_pres_node:
-            av_entry['presentation'] = get_ml_text(av_pres_node)
-        available_values.append(av_entry)
+        available_values.append(convert_to_available_value_entry(av, True))
 
     result = {
         'name': name,
@@ -1059,6 +1216,19 @@ def render_parameter(p):
     value_is_dict = isinstance(value_display, dict)
 
     needs_object = False
+    # Default value list: shorthand carries it comma-separated; an item shorthand
+    # cannot express requires the object form (value is an array).
+    value_short = value_display
+    if isinstance(value_display, list):
+        value_short = format_value_list_shorthand(value_display)
+        if value_short is None:
+            needs_object = True
+    elif isinstance(value_display, str) and value_display != '':
+        # The parameter's type is given in shorthand - the value is written by it,
+        # keywords do not interfere
+        value_short = format_scalar_shorthand(value_display)
+        if value_short is None:
+            needs_object = True
     if p['availableValues'] and len(p['availableValues']) > 0:
         needs_object = True
     if p['inputParameters']:
@@ -1095,8 +1265,8 @@ def render_parameter(p):
             s += " [%s]" % title
         if type_short:
             s += ": %s" % type_short
-        if not value_is_nil and value_display is not None and value_display != '':
-            s += " = %s" % value_display
+        if not value_is_nil and value_short is not None and value_short != '':
+            s += " = %s" % value_short
         if flags:
             s += ' ' + ' '.join(flags)
         return s
@@ -1106,7 +1276,7 @@ def render_parameter(p):
         obj['title'] = title
     if type_short:
         obj['type'] = type_short
-    if not value_is_nil and value_display is not None and value_display != '':
+    if not value_is_nil and value_display is not None and (isinstance(value_display, list) or value_display != ''):
         obj['value'] = value_display
     if nil_needs_object:
         obj['nilValue'] = True
@@ -1333,6 +1503,35 @@ def allocate_custom_style(cell_preset):
     return name
 
 
+def read_json_input_file(path):
+    """Read a JSON file by its BOM; without a BOM expect strict UTF-8.
+
+    A cp1251 file decoded as UTF-8-with-replacement would parse and silently send
+    replacement characters into the configuration, so a malformed byte sequence is
+    refused here with one clear line instead of a traceback.
+    """
+    if not os.path.exists(path):
+        print("[ERROR] File not found: %s" % path, file=sys.stderr)
+        sys.exit(1)
+    if os.path.isdir(path):
+        print("[ERROR] Expected a JSON file, got a directory: %s" % path, file=sys.stderr)
+        sys.exit(1)
+    with open(path, 'rb') as f:
+        data = f.read()
+    try:
+        if data[:3] == b'\xef\xbb\xbf':
+            return data[3:].decode('utf-8')
+        if data[:2] == b'\xff\xfe':
+            return data[2:].decode('utf-16-le')
+        if data[:2] == b'\xfe\xff':
+            return data[2:].decode('utf-16-be')
+        return data.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        print("[ERROR] %s is not valid UTF-8: %s - save the file as UTF-8, or add a BOM if it is UTF-16" % (path, exc),
+              file=sys.stderr)
+        sys.exit(1)
+
+
 def load_user_styles(dir_path):
     global existing_user_presets_raw
     if not dir_path:
@@ -1341,8 +1540,14 @@ def load_user_styles(dir_path):
     if not os.path.exists(styles_path):
         return
     import json as _json
-    with open(styles_path, 'r', encoding='utf-8-sig') as f:
-        raw = _json.load(f)
+    text = read_json_input_file(styles_path)
+    try:
+        if not text.strip():
+            raise ValueError('input is empty')
+        raw = _json.loads(text)
+    except Exception as exc:  # noqa: BLE001 - one line instead of a traceback
+        print("[ERROR] Invalid JSON in %s (%s)" % (styles_path, exc), file=sys.stderr)
+        sys.exit(1)
     existing_user_presets_raw = raw
     for prop_name, prop_value in raw.items():
         preset = {}
@@ -1643,6 +1848,8 @@ def get_filter_value(val_node):
     if nil == 'true':
         return '_'
     v_type = get_local_xsi_type(val_node)
+    if v_type in ('StandardPeriod', 'StandardBeginningDate'):
+        return convert_to_standard_period_object(val_node)
     if v_type == 'DesignTimeValue':
         return val_node.inner_text
     if v_type == 'LocalStringType':
@@ -1663,6 +1870,9 @@ def get_filter_value_with_type(val_node):
     v_type = get_local_xsi_type(val_node)
     if v_type == 'LocalStringType':
         return {'value': get_ml_text(val_node), 'type': raw_type}
+    # The period type is inferred by compile from the object shape - no valueType needed
+    if v_type in ('StandardPeriod', 'StandardBeginningDate'):
+        return {'value': convert_to_standard_period_object(val_node), 'type': None}
     txt = val_node.inner_text
     if not txt:
         return {'value': '_', 'type': raw_type}
@@ -1730,9 +1940,16 @@ def build_filter_item(item_node, loc):
             vt = get_filter_value_with_type(rn)
             value = vt['value']
             auto_detects_dtv = (vt['type'] == 'dcscor:DesignTimeValue') and \
-                re.match(r'^(Перечисление|Справочник|ПланСчетов|Документ|ПланВидовХарактеристик|ПланВидовРасчета|БизнесПроцесс|Задача|РегистрСведений|ПланОбмена|Catalog|Enum|Document|ChartOfAccounts|ChartOfCharacteristicTypes|ChartOfCalculationTypes|BusinessProcess|Task|InformationRegister|ExchangePlan)\.', str(vt['value']))
-            if vt['type'] and not re.match(r'^xs:', vt['type']) and not auto_detects_dtv:
-                value_type_attr = vt['type']
+                test_ref_value_literal(str(vt['value']))
+            # A string compile would read differently by shape (ref, number, date,
+            # true/false) keeps its type explicitly, otherwise the round changes it
+            str_looks_typed = (get_local_xsi_type(rn) == 'string') and isinstance(vt['value'], str) and (
+                test_ref_value_literal(vt['value'])
+                or re.match(r'^-?\d+(\.\d+)?$', vt['value'])
+                or re.match(r'^\d{4}-\d{2}-\d{2}T', vt['value'])
+                or vt['value'] in ('true', 'false'))
+            if (vt['type'] and not re.match(r'^xs:', vt['type']) and not auto_detects_dtv) or str_looks_typed:
+                value_type_attr = get_dsl_value_type(rn)
     elif len(right_nodes) > 1:
         arr = []
         raw_types = []
@@ -1744,15 +1961,16 @@ def build_filter_item(item_node, loc):
         uniq_types = sorted(set(t for t in raw_types if t))
         # PS does Sort-Object -Unique, preserves None as well; we filtered. Replicate "all same":
         uniq_all = sorted(set(raw_types))
-        if len(uniq_all) == 1 and uniq_all[0]:
+        first_local = get_local_xsi_type(right_nodes[0])
+        is_period_list = first_local in ('StandardPeriod', 'StandardBeginningDate')
+        if len(uniq_all) == 1 and uniq_all[0] and not is_period_list:
             t0 = uniq_all[0]
             if t0 == 'dcscor:DesignTimeValue' and len(arr) > 0:
-                all_match = all(re.match(r'^(Перечисление|Справочник|ПланСчетов|Документ|ПланВидовХарактеристик|ПланВидовРасчета|БизнесПроцесс|Задача|РегистрСведений|ПланОбмена|Catalog|Enum|Document|ChartOfAccounts|ChartOfCharacteristicTypes|ChartOfCalculationTypes|BusinessProcess|Task|InformationRegister|ExchangePlan)\.', str(x)) for x in arr)
-                auto_detects_dtv = all_match
+                auto_detects_dtv = all(test_ref_value_literal(str(x)) for x in arr)
             else:
                 auto_detects_dtv = False
             if not auto_detects_dtv:
-                value_type_attr = t0
+                value_type_attr = get_dsl_value_type(right_nodes[0])
 
     use = get_text(item_node, "dcsset:use")
     user_id = get_text(item_node, "dcsset:userSettingID")
@@ -1779,10 +1997,18 @@ def build_filter_item(item_node, loc):
         flags.append('@normal')
 
     no_value_ops = ('filled', 'notFilled')
+    # ...but if the right side is present in XML anyway (the platform stores it,
+    # it carries no meaning) - keep it for the round-trip
+    keep_no_op_right = (op in no_value_ops) and len(right_nodes) > 0 \
+        and value is not None and str(value) != '_'
+    # Object form when: userSettingPresentation, array value, explicit valueType,
+    # item presentation, or an object value (period; a multiline string too, but
+    # compile does not restore it) - shorthand cannot express it.
+    value_is_period = isinstance(value, dict)
 
-    if user_pres_node or value_is_array_flag or value_type_attr or fi_pres:
+    if user_pres_node or value_is_array_flag or value_type_attr or fi_pres or value_is_period or keep_no_op_right:
         obj = {'field': field, 'op': op}
-        if op not in no_value_ops and value is not None:
+        if (op not in no_value_ops or keep_no_op_right) and value is not None:
             if value_is_array_flag:
                 obj['value'] = list(value)
             else:
@@ -2155,6 +2381,14 @@ def build_data_parameters(dp_node, top_params):
     for tp in top_params:
         if not tp['hidden'] and tp['name'] not in auto_dates_companions:
             visible_top[tp['name']] = tp
+    # Declared type of each parameter (hidden included): shorthand leaves a
+    # word-variant of a string/number/boolean parameter a string - write the
+    # period for such a parameter as an object.
+    decl_prim = {}
+    for tp in top_params:
+        type_short = tp['typeShort']
+        decl_prim[tp['name']] = isinstance(type_short, str) and bool(
+            re.match(r'^(string|decimal|boolean)', type_short))
     can_auto = True
     present_names = {}
     entries = []
@@ -2173,11 +2407,45 @@ def build_data_parameters(dp_node, top_params):
         if vm_n or usp_n:
             can_auto = False
         tp = visible_top.get(pn)
+        # "auto" writes the name as declared - with other case the folding would
+        # lose the spelling
+        if tp and tp['name'] != pn:
+            can_auto = False
         flags = []
         if usid:
             flags.append('@user')
         if use == 'false':
             flags.append('@off')
+        # Value list: one <dcscor:value> per item. "auto" only when it matches the
+        # parameter default element-wise; otherwise the object form with full xsi:type.
+        val_nodes = it.select_nodes("dcscor:value")
+        if len(val_nodes) > 1:
+            value_list = [convert_to_list_item_value(vn) for vn in val_nodes]
+            if not tp or not test_same_value_list(tp['valueDisplay'], value_list):
+                can_auto = False
+            obj = {'parameter': pn, 'value': value_list}
+            value_types = []
+            typed_node = None
+            for vn in val_nodes:
+                raw_type = vn.get_attribute('type', NS_XSI)
+                if raw_type and raw_type not in value_types:
+                    value_types.append(raw_type)
+                    if typed_node is None:
+                        typed_node = vn
+            if len(value_types) == 1:
+                obj['valueType'] = get_dsl_value_type(typed_node)
+            if use == 'false':
+                obj['use'] = False
+            if usid:
+                obj['userSettingID'] = 'auto'
+            if vm_n:
+                obj['viewMode'] = vm_n.inner_text
+            if usp_n:
+                usp_v = get_ml_text(usp_n)
+                if usp_v:
+                    obj['userSettingPresentation'] = usp_v
+            entries.append(obj)
+            continue
         vt = get_local_xsi_type(val_node)
         v_display = None
         std_period_obj = None
@@ -2195,17 +2463,16 @@ def build_data_parameters(dp_node, top_params):
                 can_auto = False
             elif variant:
                 v_display = variant
-                if vm_n or usp_n:
+                if vm_n or usp_n or decl_prim.get(pn):
                     std_period_obj = {'variant': variant}
+                if decl_prim.get(pn):
+                    can_auto = False
         elif vt == 'StandardBeginningDate':
-            variant = get_text(val_node, "v8:variant")
-            d_ = get_text(val_node, "v8:date")
-            has_explicit_date = d_ and d_ != '0001-01-01T00:00:00'
-            if has_explicit_date:
-                std_period_obj = {'variant': variant, 'date': d_}
-                can_auto = False
-            elif variant:
-                std_period_obj = {'variant': variant}
+            # Shape inference in compile: {variant, date} → SBD, or a BeginningOf* variant.
+            # For Custom the date is always written, even zero: without it compile
+            # reads StandardPeriod.
+            if get_text(val_node, "v8:variant"):
+                std_period_obj = convert_to_standard_period_object(val_node)
                 can_auto = False
         elif vt == 'DesignTimeValue':
             v_display = val_node.inner_text
@@ -2214,14 +2481,23 @@ def build_data_parameters(dp_node, top_params):
         else:
             if val_node:
                 v_display = val_node.inner_text
-        if tp and tp['valueDisplay'] != v_display:
+        if tp and (isinstance(tp['valueDisplay'], list) or tp['valueDisplay'] != v_display):
             can_auto = False
         if not tp:
             can_auto = False
         is_empty_string_placeholder = (vt == 'string') and (not val_node.inner_text) and (use == 'false')
         if is_empty_string_placeholder:
             can_auto = False
-        if std_period_obj or vm_n or usp_n or is_empty_string_placeholder:
+        # A value shorthand cannot express (leading quotes, an apostrophe with a comma)
+        v_short = v_display
+        scalar_needs_object = False
+        if isinstance(v_display, str) and v_display != '':
+            v_short = format_scalar_shorthand(v_display, vt == 'string')
+            if v_short is None:
+                scalar_needs_object = True
+        # Object form required when: viewMode / userSettingPresentation /
+        # StandardPeriod with dates / xs:string placeholder / inexpressible scalar
+        if std_period_obj or vm_n or usp_n or is_empty_string_placeholder or scalar_needs_object:
             obj = {'parameter': pn}
             if std_period_obj:
                 obj['value'] = std_period_obj
@@ -2238,9 +2514,9 @@ def build_data_parameters(dp_node, top_params):
                         obj['value'] = float(v_display)
                 else:
                     obj['value'] = v_display
-                ta = val_node.get_attr_raw('xsi:type')
-                if ta:
-                    obj['valueType'] = ta
+                # Keep the full xsi:type for bit-perfect emission
+                if val_node.get_attribute('type', NS_XSI):
+                    obj['valueType'] = get_dsl_value_type(val_node)
             if use == 'false':
                 obj['use'] = False
             if usid:
@@ -2254,8 +2530,8 @@ def build_data_parameters(dp_node, top_params):
             entries.append(obj)
         else:
             s = pn
-            if v_display is not None and v_display != '':
-                s += " = %s" % v_display
+            if v_short is not None and v_short != '':
+                s += " = %s" % v_short
             if flags:
                 s += ' ' + ' '.join(flags)
             entries.append(s)
@@ -2685,6 +2961,10 @@ def build_data_set(ds_node, loc, emit_data_sources):
     if xsi_type == 'DataSetQuery':
         query_text = get_text(ds_node, "r:query")
         ds['query'] = maybe_externalize_query(query_text, name)
+        # Platform default is true (element omitted) - emit only false
+        for flag in ('autoFillFields', 'useQueryGroupIfPossible'):
+            if get_text(ds_node, "r:%s" % flag) == 'false':
+                ds[flag] = False
     elif xsi_type == 'DataSetObject':
         ds['objectName'] = get_text(ds_node, "r:objectName")
     elif xsi_type == 'DataSetUnion':
@@ -2724,7 +3004,7 @@ def build_data_set(ds_node, loc, emit_data_sources):
     if xsi_type != 'DataSetUnion':
         ds_src = get_text(ds_node, "r:dataSource")
         if emit_data_sources and ds_src:
-            ds['dataSource'] = ds_src
+            ds['source'] = ds_src
 
     return ds
 
@@ -3029,8 +3309,10 @@ def run(root):
         # selection (top-level)
         sel_top = settings_node.select_single_node("dcsset:selection") if settings_node else None
         sel_items = build_selection(sel_top, "variant[%d]/selection" % vi)
-        if len(sel_items) > 0:
-            settings['selection'] = sel_items
+        # Selection and structure are always explicit: without the key compile
+        # builds the variant itself (dataset fields, detail records), and an empty
+        # variant in XML starts to output data after a round. [] = "none".
+        settings['selection'] = sel_items if len(sel_items) > 0 else []
         svm = get_block_vm(sel_top)
         if svm is not None:
             settings['selectionViewMode'] = svm
@@ -3097,6 +3379,8 @@ def run(root):
                 settings['structure'] = short
             else:
                 settings['structure'] = struct_items
+        else:
+            settings['structure'] = []
 
         sivm_node = settings_node.select_single_node("dcsset:itemsViewMode") if settings_node else None
         if sivm_node:
@@ -3114,15 +3398,11 @@ def run(root):
             if len(ap_dict) > 0:
                 settings['additionalProperties'] = ap_dict
 
-        non_struct_keys = [k for k in settings if k != 'structure']
-        struct_only_details = ('structure' not in settings) or (settings.get('structure') == 'details')
-        is_default = (len(non_struct_keys) == 0) and struct_only_details and (vname == 'Основной') and (not presentation or presentation == vname)
-        if not is_default:
-            entry = {'name': vname}
-            if presentation and presentation != vname:
-                entry['title'] = presentation
-            entry['settings'] = settings
-            settings_variants.append(entry)
+        entry = {'name': vname}
+        if presentation and presentation != vname:
+            entry['title'] = presentation
+        entry['settings'] = settings
+        settings_variants.append(entry)
         vi += 1
     if len(settings_variants) > 0:
         out['settingsVariants'] = settings_variants

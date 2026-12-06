@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-# subsystem-validate v1.2 — Validate 1C subsystem XML structure
+# subsystem-validate v1.8 — Validate 1C subsystem XML structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with subsystem-validate.ps1 v1.8 (upstream 4a8f523): check 14 — the stamped
+#        Ext/*.xml bodies (CommandInterface, Help) must carry the descriptor's format
+#        version, and the descriptor is compared with the dump anchor; the stopped message
+#        is printed after MaxErrors.
 """Validates subsystem XML file structure, properties, content items, child objects."""
 import sys, os, argparse, re
 from lxml import etree
@@ -63,6 +67,52 @@ class Reporter:
 
     def text(self):
         return '\r\n'.join(self.lines) + '\r\n'
+
+
+def get_root_version(xml_path):
+    """The format stamp: the version attribute of the file's ROOT element."""
+    if not os.path.isfile(xml_path):
+        return None
+    with open(xml_path, 'rb') as handle:
+        head = handle.read(4096).decode('utf-8', 'replace')
+    match = re.search(r'<[A-Za-z_][\w.:-]*(\s[^>]*)?/?>', head)
+    if not match:
+        return None
+    stamp = re.search(r'(?:^|\s)version="([^"]*)"', match.group(1) or '')
+    return stamp.group(1) if stamp else None
+
+
+def is_external_object_root(xml_path):
+    """An autonomous external processor/report root (ExternalDataProcessor/ExternalReport)."""
+    if not os.path.isfile(xml_path):
+        return False
+    try:
+        document = etree.parse(xml_path, etree.XMLParser(resolve_entities=False, no_network=True))
+    except Exception:  # noqa: BLE001 - an unreadable candidate is simply not an anchor
+        return False
+    for child in document.getroot():
+        if isinstance(child.tag, str):
+            return etree.QName(child).localname in ('ExternalDataProcessor', 'ExternalReport')
+    return False
+
+
+def find_dump_anchor(start_dir):
+    """The nearest dump anchor above *start_dir*: an external object root or Configuration.xml."""
+    directory = start_dir
+    for _ in range(15):
+        if not directory:
+            return None
+        external = directory + '.xml'
+        if is_external_object_root(external):
+            return external
+        configuration = os.path.join(directory, 'Configuration.xml')
+        if os.path.isfile(configuration):
+            return configuration
+        parent = os.path.dirname(directory)
+        if not parent or parent == directory:
+            break
+        directory = parent
+    return None
 
 
 def find_duplicates(items):
@@ -346,12 +396,51 @@ def main():
         else:
             r.ok('13. UseOneCommand: false (no constraint)')
 
+        # --- 14. Format version: the stamped Ext/*.xml bodies and the dump anchor ---
+        # The subsystem descriptor and its stamped bodies (CommandInterface.xml, Help.xml)
+        # load in one format version only: "Версия формата загружаемого файла … отличается
+        # от версии формата ранее загруженных файлов". Nested subsystems are separate
+        # objects. A difference with the rest of the dump is loaded by the platform; it is
+        # dump heterogeneity, not a file defect.
+        if version:
+            parent_dir14 = os.path.dirname(resolved_path)
+            base_name14 = os.path.splitext(os.path.basename(resolved_path))[0]
+            sub_ext_dir = os.path.join(parent_dir14, base_name14, 'Ext')
+            ver_bodies_ok = 0
+            ver_errors = 0
+            if os.path.isdir(sub_ext_dir):
+                body_names = sorted(
+                    name for name in os.listdir(sub_ext_dir)
+                    if name.lower().endswith('.xml') and os.path.isfile(os.path.join(sub_ext_dir, name))
+                )
+                for body_name in body_names:
+                    body_version = get_root_version(os.path.join(sub_ext_dir, body_name))
+                    if not body_version:
+                        continue
+                    if body_version == version:
+                        ver_bodies_ok += 1
+                        continue
+                    ver_errors += 1
+                    r.error(f'14. Format version: {base_name14}/Ext/{body_name} is stamped '
+                            f'{body_version}, the descriptor {version} — the platform refuses '
+                            f'to load parts of one object in different formats')
+            dump_anchor = find_dump_anchor(parent_dir14)
+            dump_version = get_root_version(dump_anchor) if dump_anchor else None
+            if dump_version and version != dump_version:
+                r.warn(f'14. Format version {version} differs from the dump ({dump_version}) — '
+                       f'the platform loads it, but the dump is no longer uniform (typical after '
+                       f'merging branches dumped by different platforms)')
+            elif ver_errors == 0 and (ver_bodies_ok > 0 or dump_version):
+                r.ok(f'14. Format version: {version}, matches the stamped parts and the dump')
+
     # --- Finalize ---
     checks = r.ok_count + r.errors + r.warnings
     if r.errors == 0 and r.warnings == 0 and not detailed:
         result = f'=== Validation OK: Subsystem.{sub_name} ({checks} checks) ==='
     else:
         r.out('')
+        if r.stopped and r.errors >= r.max_errors:
+            r.out(f'Stopped after {r.max_errors} errors. Fix and re-run.')
         r.out(f'=== Result: {r.errors} errors, {r.warnings} warnings ({checks} checks) ===')
         result = '\r\n'.join(r.lines) + '\r\n'
 

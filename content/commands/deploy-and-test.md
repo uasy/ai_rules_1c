@@ -10,7 +10,7 @@ Resolve project, main/named-extension target and source root through `content/ru
 
 When the user asks to deploy the full snapshot ("all" / "with extensions"), resolve inventory even if `EXTENSION_NAMES` is empty, then run Steps 2–3 as main followed by each selected extension per `/update1cbase → Full-snapshot mode` (`content/commands/update1cbase.md`). Confirmed no extensions means main only; a stored single-extension default cannot narrow `all`.
 
-**Load scope is owned by `/update1cbase → Select load scope`.** For partial / Git deployment, follow that command's complete load → checks → apply sequence, including file-list validation and baseline handling, then continue here at Step 4. Do not execute the full-load examples below as well. A failed load or apply blocks UI tests. A requested return export follows `/loadfrom1cbase` after apply with the same target and scope guards (`content/rules/getconfigfiles.md → Configuration file synchronization contract`).
+**Load scope is owned by `/update1cbase → Select load scope`.** For partial / Git deployment, follow that command's complete load → checks → apply sequence, including file-list validation and baseline handling, then continue here at Step 4. Do not execute the full-load examples below as well. A failed load or apply blocks UI tests. A requested return export follows `/loadfrom1cbase` after apply with the same target and scope guards (`content/rules/config-sync-contract.md`).
 
 ## Step 0. Check `.dev.env` parameters
 
@@ -26,7 +26,7 @@ Before running, inherit `/update1cbase`'s source-identity, completeness and sele
 
 **EDT gate:** when `.dev.env` `USE_EDT=true`, the same source-format check as `/update1cbase` applies — Steps 2–3 load a Designer XML dump, not an EDT `src/**/*.mdo` tree, and only one deployment owner (this command **or** EDT's `update_database`) may act on the infobase in a run. Canon — `content/rules/edt-workflow.md`.
 
-This command uses forced session termination while applying the DB configuration. The target must be an explicitly identified dev/test infobase: `.dev.env` `INFOBASE_ROLE=dev|test` identifies it, `prod` refuses the deploy steps (canon `content/rules/dev-standards-env.md → INFOBASE_ROLE`). If the role is empty and the current context does not establish it, stop before Step 3 and ask the user to confirm the target; never infer that an arbitrary `.dev.env` points to a test base.
+This command uses forced session termination while applying the DB configuration. The target must be an explicitly identified dev/test infobase: `.dev.env` `INFOBASE_ROLE=dev|test` identifies it, `prod` refuses the deploy steps (canon `content/rules/dev-standards-env.md → INFOBASE_ROLE`). If the role is empty and the current context does not establish it, stop before Step 2 and ask the user to confirm the target — the load already changes the infobase configuration; never infer that an arbitrary `.dev.env` points to a test base.
 
 ## Step 1. Choose tool: `ibcmd` or Designer
 
@@ -74,7 +74,7 @@ Read `{LOG_PATH}`. On errors, show the relevant log fragment and **do not run** 
     {INFOBASE_FLAG} '{INFOBASE_PATH}' `
     /N '{IB_USER}' `
     /P '{IB_PASSWORD}' `
-    /DisableStartupMessages `
+    /DisableStartupMessages /DisableStartupDialogs `
     /LoadConfigFromFiles '{EXPORT_PATH}' `
     -updateConfigDumpInfo `
     -Extension {EXTENSION_NAME} `
@@ -93,7 +93,7 @@ Read the verdict from all three signals (`{RESULT_PATH}` = `0`, exit code, `{LOG
     {INFOBASE_FLAG} '{INFOBASE_PATH}' `
     /N '{IB_USER}' `
     /P '{IB_PASSWORD}' `
-    /DisableStartupMessages `
+    /DisableStartupMessages /DisableStartupDialogs `
     /UpdateDBCfg -Dynamic+ -SessionTerminate force `
     -Extension {EXTENSION_NAME} `
     /Out '{LOG_PATH}' `
@@ -106,7 +106,7 @@ Read the verdict from all three signals (`{RESULT_PATH}`, exit code, `{LOG_PATH}
 
 ## Step 3c. Applicability check — mandatory when an extension is deployed
 
-Whenever this run loads an extension (`EXTENSION_NAME` filled, or a full-snapshot pass over `EXTENSION_NAMES`), run `/update1cbase → Step 2c` (`content/commands/update1cbase.md` — the `/CheckModules` → `/CheckCanApplyConfigurationExtensions` ladder with the three-signal verdict) **between the load (Step 2) and the DB update (Step 3)**, in the `ibcmd` path as well. Stop at the first failure and do not run Step 3. For the main configuration alone the ladder is optional — run `/CheckConfig` when the change is large (whole-snapshot deploy, release build) or when the Gate 1–3 MCP validators were not exposed in this session.
+Whenever this run loads an extension (`EXTENSION_NAME` filled, or a full-snapshot pass over `EXTENSION_NAMES`), run `/update1cbase → Step 2c` (`content/commands/update1cbase.md` — the `/CheckModules` → `/CheckCanApplyConfigurationExtensions` → `/CheckConfig` ladder with the three-signal verdict) **between the load (Step 2) and the DB update (Step 3)**, in the `ibcmd` path as well. Stop at the first failure and do not run Step 3. For the main configuration alone the ladder is optional — run `/CheckModules` and `/CheckConfig` (without `-Extension`) when the change is large (whole-snapshot deploy, release build) or when the Gate 1–3 MCP validators were not exposed in this session.
 
 ## Failure handling for Steps 2–3 — retry loop
 
@@ -121,9 +121,9 @@ UI testing is controlled by `UI_TESTING` (values and default — `dev-standards-
 - **`essential`** (default) — run automatically, limited to the important new or changed user-visible behaviour of the deployed change; name what was left unchecked.
 - **`auto`** — run every applicable scenario automatically.
 
-Pick the route by `ui-testing-tools.md → Route order`: QA MCP (Step 4a) when its tools are exposed and `TOOL_QA` allows it, else the web client (Steps 4b–4c). If no route is available — no QA MCP and an empty `INFOBASE_PUBLISH_URL` — skip an automatic run and mark affected criteria unverified with this reason. For an explicitly requested UI run, ask for the missing prerequisite and continue independent work; do not claim the tests passed. Policy `off` takes precedence and does not trigger this question.
+Before the interactive route: if the deployed change has saved TestClient scenarios (`openspec/tests/<capability>/ui/`) and `1c-ui-testing` is installed, run them with that skill's runner by test name — never re-enact them through QA MCP or the browser (`ui-testing-tools.md → Saved thin / thick client scenarios`). Then, for behaviour those scenarios do not cover, pick the interactive route by `ui-testing-tools.md → Route order`: QA MCP (Step 4a) when its tools are exposed and `TOOL_QA` allows it, else the web client (Steps 4b–4c). `TOOL_QA=off` blocks QA MCP only; the TestClient runner is a local tool and stays available when `UI_TESTING` allows the run. If no route is available — no saved TestClient scenario, no QA MCP and an empty `INFOBASE_PUBLISH_URL` — skip an automatic run and mark affected criteria unverified with this reason. For an explicitly requested UI run, ask for the missing prerequisite and continue independent work; do not claim the tests passed. Policy `off` takes precedence and does not trigger this question.
 
-### Step 4a. QA MCP in the thin client (main route)
+### Step 4a. QA MCP in the thin client (main interactive route)
 
 Load `content/skills/1c-qa-testing/SKILL.md` and `content/rules/qa-testclient.md`. The DB update of Step 3 ended the infobase sessions, so a test client started before it is stale: check `qa-testclient.ps1 status`, close a client you started with `stop`, and start a fresh one for `INFOBASE_PATH` with the window from `MCP_QA_CLIENT_VISIBLE`. Then `qa_start`, run the scenarios by the skill's observe → act → assert loop with a journal, confirm data effects through `1c-data-mcp` where the form does not show them, and stop the client you started. A step QA MCP cannot cover falls back to the web client for that step only.
 
@@ -139,17 +139,13 @@ Load `content/rules/ui-testing-tools.md` and run its **Preflight before web UI t
 
 ### Step 4c. Run web scenarios
 
-Open `{INFOBASE_PUBLISH_URL}` with the tool chosen in 4b. Prefer **`agent-browser`** (a11y snapshots); built-in browser MCP only after decline / no-operator fallback; **`Windows-MCP`** (`/install-windows-mcp`) only for unavoidable desktop / thick-client automation — never as the default for the web client, never a home-grown screenshotter/OCR. Rules:
+Open `{INFOBASE_PUBLISH_URL}` with the tool chosen in 4b. Prefer **`agent-browser`** (a11y snapshots); built-in browser MCP only after decline / no-operator fallback; **`agent-desktop`** (`/install-agent-desktop`) only for native windows outside the 1C testing model — never for a web page, never a home-grown screenshotter/OCR. Rules:
 
-- Prefer snapshot/refs observe loops over screenshot/vision.
-- **MUST** use delayed human-like typing when filling fields.
-- Use TAB to move between form fields.
-- Wait for elements to load before interacting.
-- Take screenshots at key steps for documentation (evidence, not the observe loop).
+Driving rules — `content/rules/web-client-driving.md`: headed run, snapshot / refs observe loop, human-like typing with its paste fallback, TAB between fields, waits, screenshots of key steps as evidence.
 
 ## Step 5. Final report
 
-Briefly report which infobase was updated, which tool was used (`ibcmd` or Designer), which UI route ran (QA MCP with its executor, or the web client, and why), which test scenarios passed/failed or stayed unverified, the journal path, and list errors separately with log fragments and screenshots.
+Briefly report which infobase was updated, which tool was used (`ibcmd` or Designer), which UI route ran (saved TestClient runner, QA MCP with its executor, or the web client, and why), which test scenarios passed/failed or stayed unverified, the journal path, and list errors separately with log fragments and screenshots.
 
 Identify the project and each main/extension pass, its load/check/apply outcome and relevant active-extension mismatches. UI success does not prove that an omitted extension was deployed or that another MCP project's sources describe this infobase.
 

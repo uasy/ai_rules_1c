@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-# cf-validate v1.4 — Validate 1C configuration XML structure
+# cf-validate v1.14 — Validate 1C configuration XML structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with cf-validate.ps1 v1.14 (upstream 4a8f523): the format version is checked by
+#        rank against the verified range (a malformed one is an error, out of range a
+#        warning), 46 canonical types (PaletteColor / ExternalDataSource), the corrected
+#        MainClientApplicationWindowMode set, and check 10 — every stamped Ext/*.xml body
+#        must carry the same format version as Configuration.xml.
 """Validates Configuration.xml: root structure, InternalInfo, properties, ChildObjects, languages."""
 import sys, os, argparse, re
 from lxml import etree
@@ -22,6 +27,34 @@ IDENT_PATTERN = re.compile(
     r'[A-Za-z0-9\u0410-\u042F\u0401\u0430-\u044F\u0451_]*$'
 )
 
+# Verified range of the export format: 2.17 (8.3.24) … 2.21 (8.5). The platform that does
+# the export sets the version, not the compatibility mode of the configuration. Versions
+# below 2.17 (platforms 8.3.23 and older) exist, but the skills were not verified on them —
+# this is a coverage warning, not a statement about the file.
+FORMAT_VERIFIED_MIN = '2.17'
+FORMAT_VERIFIED_MAX = '2.21'
+
+
+def format_rank(ver):
+    """"2.20" -> 220. String comparison is wrong ("2.9" > "2.17"); 0 means malformed."""
+    match = re.match(r'^(\d+)\.(\d+)$', ver or '')
+    if not match:
+        return 0
+    return int(match.group(1)) * 100 + int(match.group(2))
+
+
+def get_root_version(xml_path):
+    """The format stamp: the version attribute of the file's ROOT element."""
+    if not os.path.isfile(xml_path):
+        return None
+    with open(xml_path, 'rb') as handle:
+        head = handle.read(4096).decode('utf-8', 'replace')
+    match = re.search(r'<[A-Za-z_][\w.:-]*(\s[^>]*)?/?>', head)
+    if not match:
+        return None
+    stamp = re.search(r'(?:^|\s)version="([^"]*)"', match.group(1) or '')
+    return stamp.group(1) if stamp else None
+
 # 7 fixed ClassIds for Configuration
 VALID_CLASS_IDS = [
     '9cd510cd-abfc-11d4-9434-004095e12fc7',   # managed application module
@@ -33,20 +66,20 @@ VALID_CLASS_IDS = [
     'fb282519-d103-4dd3-bc12-cb271d631dfc',   # home page / client app interface
 ]
 
-# 45 types in canonical order
+# 46 types in canonical order
 CHILD_OBJECT_TYPES = [
     'Language', 'Subsystem', 'StyleItem', 'Style',
     'CommonPicture', 'SessionParameter', 'Role', 'CommonTemplate',
-    'FilterCriterion', 'CommonModule', 'Bot', 'CommonAttribute', 'ExchangePlan',
+    'FilterCriterion', 'CommonModule', 'CommonAttribute', 'ExchangePlan',
     'XDTOPackage', 'WebService', 'HTTPService', 'WSReference',
     'EventSubscription', 'ScheduledJob', 'SettingsStorage', 'FunctionalOption',
-    'FunctionalOptionsParameter', 'DefinedType', 'CommonCommand', 'CommandGroup',
+    'FunctionalOptionsParameter', 'DefinedType', 'Bot', 'PaletteColor', 'CommonCommand', 'CommandGroup',
     'Constant', 'CommonForm', 'Catalog', 'Document',
     'DocumentNumerator', 'Sequence', 'DocumentJournal', 'Enum',
     'Report', 'DataProcessor', 'InformationRegister', 'AccumulationRegister',
     'ChartOfCharacteristicTypes', 'ChartOfAccounts', 'AccountingRegister',
     'ChartOfCalculationTypes', 'CalculationRegister',
-    'BusinessProcess', 'Task', 'IntegrationService',
+    'BusinessProcess', 'Task', 'ExternalDataSource', 'IntegrationService',
 ]
 
 # Type -> directory mapping
@@ -54,7 +87,9 @@ CHILD_TYPE_DIR_MAP = {
     'Language': 'Languages', 'Subsystem': 'Subsystems', 'StyleItem': 'StyleItems', 'Style': 'Styles',
     'CommonPicture': 'CommonPictures', 'SessionParameter': 'SessionParameters', 'Role': 'Roles',
     'CommonTemplate': 'CommonTemplates', 'FilterCriterion': 'FilterCriteria', 'CommonModule': 'CommonModules',
-    'Bot': 'Bots', 'CommonAttribute': 'CommonAttributes', 'ExchangePlan': 'ExchangePlans', 'XDTOPackage': 'XDTOPackages',
+    'Bot': 'Bots', 'PaletteColor': 'PaletteColors',
+    'CommonAttribute': 'CommonAttributes', 'ExchangePlan': 'ExchangePlans',
+    'XDTOPackage': 'XDTOPackages',
     'WebService': 'WebServices', 'HTTPService': 'HTTPServices', 'WSReference': 'WSReferences',
     'EventSubscription': 'EventSubscriptions', 'ScheduledJob': 'ScheduledJobs',
     'SettingsStorage': 'SettingsStorages', 'FunctionalOption': 'FunctionalOptions',
@@ -70,6 +105,7 @@ CHILD_TYPE_DIR_MAP = {
     'ChartOfCalculationTypes': 'ChartsOfCalculationTypes',
     'CalculationRegister': 'CalculationRegisters',
     'BusinessProcess': 'BusinessProcesses', 'Task': 'Tasks',
+    'ExternalDataSource': 'ExternalDataSources',
     'IntegrationService': 'IntegrationServices',
 }
 
@@ -95,7 +131,9 @@ VALID_ENUM_VALUES = {
         'TaxiEnableVersion8_5', 'Version8_5EnableTaxi', 'Version8_5',
     ],
     'DatabaseTablespacesUseMode': ['DontUse', 'Use'],
-    'MainClientApplicationWindowMode': ['Normal', 'Fullscreen', 'Kiosk'],
+    # Verified by platform 8.3.24 and 8.5.1: Fullscreen does not exist (an XDTO error);
+    # the ...Workplace values and Kiosk do.
+    'MainClientApplicationWindowMode': ['Normal', 'Workplace', 'FullscreenWorkplace', 'Kiosk', 'EmbeddedWorkplace'],
     'CompatibilityMode': [
         'DontUse', 'Version8_1', 'Version8_2_13', 'Version8_2_16',
         'Version8_3_1', 'Version8_3_2', 'Version8_3_3', 'Version8_3_4', 'Version8_3_5',
@@ -148,6 +186,8 @@ class Reporter:
             result = f'=== Validation OK: Configuration.{self.obj_name} ({checks} checks) ==='
         else:
             self.out('')
+            if self.stopped and self.errors >= self.max_errors:
+                self.out(f'Stopped after {self.max_errors} errors. Fix and re-run.')
             self.out(f'=== Result: {self.errors} errors, {self.warnings} warnings ({checks} checks) ===')
             result = self.text()
 
@@ -229,10 +269,17 @@ def main():
         check1_ok = False
 
     version = root.get('version', '')
+    version_rank = format_rank(version)
     if not version:
         r.warn('1. Missing version attribute on MetaDataObject')
-    elif version not in ('2.17', '2.20', '2.21'):
-        r.warn(f"1. Unusual version '{version}' (expected 2.17, 2.20 or 2.21)")
+    elif version_rank == 0:
+        r.error(f"1. Malformed version '{version}' (expected N.N)")
+    elif version_rank < format_rank(FORMAT_VERIFIED_MIN):
+        r.warn(f"1. Format version '{version}' is below the tested range "
+               f"{FORMAT_VERIFIED_MIN}-{FORMAT_VERIFIED_MAX} — skills were not verified on it")
+    elif version_rank > format_rank(FORMAT_VERIFIED_MAX):
+        r.warn(f"1. Format version '{version}' is above the tested range "
+               f"{FORMAT_VERIFIED_MIN}-{FORMAT_VERIFIED_MAX} — skills were not verified on it")
 
     # Must have Configuration child
     cfg_node = None
@@ -590,6 +637,32 @@ def main():
     else:
         for err in form_ref_errors:
             r.error(f'9. {err}')
+
+    # --- Check 10: Ext/*.xml bodies stamped in the Configuration.xml format version ---
+    # A configuration is one object for the platform: Configuration.xml and the stamped
+    # Ext/*.xml bodies (CommandInterface, HomePageWorkArea, Splash, …) load only in one
+    # format version ("Версия формата загружаемого файла … отличается от версии формата
+    # ранее загруженных файлов").
+    cfg_ext_dir = os.path.join(config_dir, 'Ext')
+    cfg_bodies_ok = 0
+    cfg_body_errors = 0
+    if version and os.path.isdir(cfg_ext_dir):
+        body_names = sorted(
+            name for name in os.listdir(cfg_ext_dir)
+            if name.lower().endswith('.xml') and os.path.isfile(os.path.join(cfg_ext_dir, name))
+        )
+        for body_name in body_names:
+            body_version = get_root_version(os.path.join(cfg_ext_dir, body_name))
+            if not body_version:
+                continue
+            if body_version == version:
+                cfg_bodies_ok += 1
+                continue
+            cfg_body_errors += 1
+            r.error(f"10. Ext/{body_name} is stamped {body_version}, Configuration.xml {version} — "
+                    f"the platform refuses to load parts of one object in different formats")
+    if cfg_body_errors == 0 and cfg_bodies_ok > 0:
+        r.ok(f'10. Format version: {cfg_bodies_ok} stamped Ext part(s) agree with Configuration.xml')
 
     # --- Final output ---
     r.finalize(out_file)

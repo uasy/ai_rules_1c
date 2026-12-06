@@ -1,6 +1,6 @@
 ---
 name: audit-review
-description: "Verdict on what is about to be committed: leaks of local context (people, whose data a file came from, how systems are reached, third-party records) and whether content still fits its file. Docs, code, configs, fixtures, metadata, screenshots. Use before committing or after a substantial edit."
+description: "Pre-commit audit: leaks, fitness."
 ---
 
 # Audit review — leaks of context and fitness for purpose

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-# epf-validate v1.2 — Validate 1C external data processor / report structure
+# epf-validate v1.12 — Validate 1C external data processor / report structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with epf-validate.ps1 v1.12 (upstream 4a8f523): numeric format-version range
+# (2.17-2.21), no object commands, no manager module, check 11 (version of every stamped
+# part agrees with its descriptor/root). Local: accepts CommonForm.<Name> in DefaultForm
+# (a configuration common form, БСП reports; resolved in the build infobase) — Local fix
+# 2026-10-07; pure Python, no pwsh fallback.
 # Works for both EPF (ExternalDataProcessor) and ERF (ExternalReport) — auto-detects
 
 import argparse
@@ -27,19 +32,45 @@ CLASS_IDS = {
     "ExternalReport": "e41aff26-25cf-4bb6-b6c1-3f478a75f374",
 }
 
-ALLOWED_CHILD_TYPES = {"Attribute", "TabularSection", "Form", "Template", "Command"}
+# External processors/reports have no object commands: the platform drops them on build.
+ALLOWED_CHILD_TYPES = {"Attribute", "TabularSection", "Form", "Template"}
 
 CHILD_TYPE_ORDER = {
     "Attribute": 0,
     "TabularSection": 1,
     "Form": 2,
     "Template": 3,
-    "Command": 4,
 }
+
+# Tested dump-format range: 2.17 (8.3.24) … 2.21 (8.5). The format version is set by the
+# platform that DUMPED the sources, not by the configuration compatibility mode.
+FORMAT_VERIFIED_MIN = "2.17"
+FORMAT_VERIFIED_MAX = "2.21"
 
 
 def localname(el):
     return etree.QName(el.tag).localname
+
+
+def format_rank(value):
+    """Format version as a number: "2.20" -> 220 (string compare is wrong: "2.9" > "2.17")."""
+    match = re.fullmatch(r"(\d+)\.(\d+)", value or "")
+    return int(match.group(1)) * 100 + int(match.group(2)) if match else 0
+
+
+def get_root_version(xml_path):
+    """The version attribute of the root element, from the first 4 KiB of the file. Copy of
+    the shared root_version reference (authority: meta-validate)."""
+    try:
+        with open(xml_path, "rb") as handle:
+            head = handle.read(4096).decode("utf-8", "replace")
+    except OSError:
+        return None
+    match = re.search(r"<[A-Za-z_][\w.:-]*(\s[^>]*)?/?>", head)
+    if not match:
+        return None
+    version = re.search(r'(?:^|\s)version="([^"]*)"', match.group(1) or "")
+    return version.group(1) if version else None
 
 
 def main():
@@ -126,6 +157,8 @@ def main():
             result = f"=== Validation OK: {short_type}.{obj_name} ({checks} checks) ==="
         else:
             out_line("")
+            if stopped and errors >= max_errors:
+                out_line(f"Stopped after {max_errors} errors. Fix and re-run.")
             out_line(f"=== Result: {errors} errors, {warnings} warnings ({checks} checks) ===")
             result = "\n".join(output_lines)
         print(result)
@@ -163,10 +196,17 @@ def main():
         check1_ok = False
 
     version = root.get("version", "")
+    version_rank = format_rank(version)
     if not version:
         report_warn("1. Missing version attribute on MetaDataObject")
-    elif version not in ("2.17", "2.20", "2.21"):
-        report_warn(f"1. Unusual version '{version}' (expected 2.17, 2.20 or 2.21)")
+    elif version_rank == 0:
+        report_error(f"1. Malformed version '{version}' (expected N.N)")
+    elif version_rank < format_rank(FORMAT_VERIFIED_MIN):
+        report_warn(f"1. Format version '{version}' is below the tested range "
+                    f"{FORMAT_VERIFIED_MIN}-{FORMAT_VERIFIED_MAX} — skills were not verified on it")
+    elif version_rank > format_rank(FORMAT_VERIFIED_MAX):
+        report_warn(f"1. Format version '{version}' is above the tested range "
+                    f"{FORMAT_VERIFIED_MIN}-{FORMAT_VERIFIED_MAX} — skills were not verified on it")
 
     # Detect type
     child_elements = []
@@ -337,6 +377,12 @@ def main():
                 continue
             child_tag = localname(child)
 
+            if child_tag == "Command":
+                report_error("4. ChildObjects: Command — external data processors/reports have "
+                             "no object commands; the platform drops it on build")
+                check4_ok = False
+                continue
+
             if child_tag not in ALLOWED_CHILD_TYPES:
                 report_error(f"4. ChildObjects: disallowed element '{child_tag}'")
                 check4_ok = False
@@ -346,7 +392,8 @@ def main():
 
             this_order = CHILD_TYPE_ORDER.get(child_tag, -1)
             if this_order < last_order and order_ok:
-                report_warn(f"4. ChildObjects: '{child_tag}' appears after higher-order elements (expected: Attribute, TabularSection, Form, Template, Command)")
+                report_warn(f"4. ChildObjects: '{child_tag}' appears after higher-order elements "
+                            "(expected: Attribute, TabularSection, Form, Template)")
                 order_ok = False
             last_order = this_order
 
@@ -558,7 +605,6 @@ def main():
         name_kinds = [
             ("Attribute", f"{{{MD_NS}}}Attribute"),
             ("TabularSection", f"{{{MD_NS}}}TabularSection"),
-            ("Command", f"{{{MD_NS}}}Command"),
         ]
 
         for kind, xpath in name_kinds:
@@ -639,6 +685,13 @@ def main():
     if os.path.isfile(obj_module):
         files_checked += 1
 
+    # External processors/reports have no manager module: the platform drops the file silently.
+    mgr_module = os.path.join(obj_dir, "Ext", "ManagerModule.bsl")
+    if os.path.isfile(mgr_module):
+        report_error("9. Ext/ManagerModule.bsl — external data processors/reports have no "
+                     "manager module; the platform drops it silently")
+        check9_ok = False
+
     if check9_ok:
         if files_checked > 0:
             report_ok(f"9. File existence: {files_checked} files verified")
@@ -700,6 +753,69 @@ def main():
             report_ok(f"10. Form descriptors: {forms_checked} checked")
         else:
             pass  # no form descriptors to check
+
+    # --- Check 11: dumped part versions agree with their descriptors and the root ---
+    # Root and its stamped bodies (Ext/Help.xml), a form/template descriptor and its body are
+    # loaded only in one version: "the format version of the loaded file differs ..." aborts
+    # the build. A whole form/template in another version than the root still builds — it is
+    # source heterogeneity (typical after merging branches dumped by different platforms),
+    # so only a warning.
+    if version:
+        ver_obj_dir = os.path.join(src_dir, os.path.splitext(os.path.basename(resolved_path))[0])
+        ver_descriptors = [resolved_path]
+        for sub in ("Forms", "Templates"):
+            sub_dir = os.path.join(ver_obj_dir, sub)
+            if not os.path.isdir(sub_dir):
+                continue
+            for name in sorted(f for f in os.listdir(sub_dir) if f.lower().endswith(".xml")
+                               and os.path.isfile(os.path.join(sub_dir, f))):
+                ver_descriptors.append(os.path.join(sub_dir, name))
+
+        def ver_rel(path):
+            return os.path.relpath(path, src_dir).replace("\\", "/")
+
+        ver_errors = 0
+        ver_bodies_ok = 0
+        ver_off = []
+        for desc in ver_descriptors:
+            if stopped:
+                break
+            desc_version = version if desc == resolved_path else get_root_version(desc)
+            if not desc_version:
+                continue
+            if desc != resolved_path and desc_version != version:
+                ver_off.append(f"{ver_rel(desc)} {desc_version}")
+            ext_dir = os.path.join(os.path.dirname(desc),
+                                   os.path.splitext(os.path.basename(desc))[0], "Ext")
+            if not os.path.isdir(ext_dir):
+                continue
+            body_names = sorted(f for f in os.listdir(ext_dir) if f.lower().endswith(".xml")
+                                and os.path.isfile(os.path.join(ext_dir, f)))
+            for body_name in body_names:
+                body = os.path.join(ext_dir, body_name)
+                body_version = get_root_version(body)
+                if not body_version:
+                    continue
+                if body_version == desc_version:
+                    ver_bodies_ok += 1
+                    continue
+                ver_errors += 1
+                report_error(
+                    f"11. {ver_rel(body)} is stamped {body_version}, its descriptor "
+                    f"{ver_rel(desc)} {desc_version} — the platform refuses to load parts of "
+                    "one object in different formats")
+                if stopped:
+                    break
+        if ver_off:
+            shown = ", ".join(ver_off[:5])
+            if len(ver_off) > 5:
+                shown += f", … (+{len(ver_off) - 5})"
+            report_warn(f"11. Format version differs from the processor root ({version}): "
+                        f"{shown} — the platform builds it, but the sources are no longer "
+                        "uniform (typical after merging branches dumped by different platforms)")
+        elif ver_errors == 0 and ver_bodies_ok > 0:
+            report_ok(f"11. Format version: {ver_bodies_ok} stamped part(s) agree with their "
+                      "descriptors and the root")
 
     # --- Final output ---
     finalize()

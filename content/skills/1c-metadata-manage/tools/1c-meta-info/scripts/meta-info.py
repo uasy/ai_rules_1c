@@ -155,6 +155,7 @@ type_name_map = {
     "DefinedType": "Определяемый тип", "CommonModule": "Общий модуль",
     "ScheduledJob": "Регламентное задание", "EventSubscription": "Подписка на событие",
     "HTTPService": "HTTP-сервис", "WebService": "Веб-сервис",
+    "ExternalDataSource": "Внешний источник данных", "Table": "Таблица внешнего источника",
 }
 
 ref_type_map = {
@@ -163,6 +164,7 @@ ref_type_map = {
     "ChartOfCharacteristicTypesRef": "ПВХСсылка", "ChartOfCalculationTypesRef": "ПВРСсылка",
     "ExchangePlanRef": "ПланОбменаСсылка", "BusinessProcessRef": "БизнесПроцессСсылка",
     "TaskRef": "ЗадачаСсылка",
+    "ExternalDataSourceTableRef": "ВнешнийИсточникДанныхТаблицаСсылка",
 }
 
 reg_type_map = {
@@ -200,6 +202,25 @@ object_type_map = {
     "InformationRegisterRecordSet": "НаборЗаписейРС",
     "AccumulationRegisterRecordSet": "НаборЗаписейРН",
     "AccountingRegisterRecordSet": "НаборЗаписейРБ",
+    "ChartOfCalculationTypesObject": "ПВРОбъект",
+    "CalculationRegisterRecordSet": "НаборЗаписейРР",
+    "SequenceRecordSet": "НаборЗаписейПоследовательности",
+    "RecalculationRecordSet": "НаборЗаписейПерерасчета",
+    "CatalogManager": "СправочникМенеджер", "DocumentManager": "ДокументМенеджер",
+    "DocumentJournalManager": "ЖурналДокументовМенеджер",
+    "EnumManager": "ПеречислениеМенеджер",
+    "ConstantValueManager": "КонстантаМенеджерЗначения",
+    "InformationRegisterManager": "РегистрСведенийМенеджер",
+    "AccumulationRegisterManager": "РегистрНакопленияМенеджер",
+    "AccountingRegisterManager": "РегистрБухгалтерииМенеджер",
+    "CalculationRegisterManager": "РегистрРасчетаМенеджер",
+    "ChartOfAccountsManager": "ПланСчетовМенеджер",
+    "ChartOfCharacteristicTypesManager": "ПВХМенеджер",
+    "ChartOfCalculationTypesManager": "ПВРМенеджер",
+    "ExchangePlanManager": "ПланОбменаМенеджер",
+    "BusinessProcessManager": "БизнесПроцессМенеджер",
+    "TaskManager": "ЗадачаМенеджер",
+    "DataProcessorManager": "ОбработкаМенеджер", "ReportManager": "ОтчетМенеджер",
 }
 
 number_period_map = {
@@ -234,16 +255,7 @@ def format_type(type_node_el):
     for t in find_all(type_node_el, "v8:Type"):
         types.append(format_single_type(inner_text(t), type_node_el))
     for t in find_all(type_node_el, "v8:TypeSet"):
-        raw = inner_text(t)
-        m = re.match(r'^cfg:DefinedType\.(.+)$', raw)
-        if m:
-            types.append(f"ОпределяемыйТип.{m.group(1)}")
-            continue
-        m = re.match(r'^cfg:Characteristic\.(.+)$', raw)
-        if m:
-            types.append(f"Характеристика.{m.group(1)}")
-            continue
-        types.append(raw)
+        types.append(format_single_type_set(inner_text(t)))
     if len(types) == 0:
         return ""
     if len(types) == 1:
@@ -253,15 +265,24 @@ def format_type(type_node_el):
 
 def format_single_type(raw, parent_node):
     if raw == "xs:string":
+        # Parameters are always explicit: without qualifiers the platform reads an
+        # unlimited string, and a bare "Строка" would hide that.
         sq = find(parent_node, "v8:StringQualifiers/v8:Length")
-        length = inner_text(sq) if sq is not None else ""
-        return f"Строка({length})" if length else "Строка"
+        al = find(parent_node, "v8:StringQualifiers/v8:AllowedLength")
+        length = inner_text(sq) if sq is not None else "0"
+        if al is not None and inner_text(al) == "Fixed":
+            return f"Строка({length},fixed)"
+        return f"Строка({length})"
     if raw == "xs:decimal":
+        # Without qualifiers the platform reads a number as 0,0 — always explicit.
         dg = find(parent_node, "v8:NumberQualifiers/v8:Digits")
         fr = find(parent_node, "v8:NumberQualifiers/v8:FractionDigits")
-        d = inner_text(dg) if dg is not None else ""
+        sg = find(parent_node, "v8:NumberQualifiers/v8:AllowedSign")
+        d = inner_text(dg) if dg is not None else "0"
         f = inner_text(fr) if fr is not None else "0"
-        return f"Число({d},{f})" if d else "Число"
+        if sg is not None and inner_text(sg) == "Nonnegative":
+            return f"Число({d},{f},nonneg)"
+        return f"Число({d},{f})"
     if raw == "xs:boolean":
         return "Булево"
     if raw == "xs:dateTime":
@@ -280,6 +301,10 @@ def format_single_type(raw, parent_node):
         return "ХранилищеЗначения"
     if raw == "v8:UUID":
         return "УникальныйИдентификатор"
+    if raw == "xs:base64Binary":
+        # Always BinaryData, even without qualifiers: measured on 8.3.24.1691 — the
+        # platform loads and dumps such a node as unlimited binary data.
+        return "ДвоичныеДанные"
     if raw == "v8:Null":
         return "Null"
     # Normalize d5p1:/dNpN: → cfg: (both map to same namespace)
@@ -303,6 +328,12 @@ def format_single_type(raw, parent_node):
     m = re.match(r'^cfg:DefinedType\.(.+)$', raw)
     if m:
         return f"ОпределяемыйТип.{m.group(1)}"
+    # Object types (DocumentObject.X / InformationRegisterRecordSet.X …) — a known
+    # map, otherwise they printed in English while the same types printed in Russian
+    # in subscription sources.
+    m = re.match(r'^cfg:(\w+)\.(.+)$', raw)
+    if m and m.group(1) in object_type_map:
+        return f"{object_type_map[m.group(1)]}.{m.group(2)}"
     # Strip cfg: prefix
     m = re.match(r'^cfg:(.+)$', raw)
     if m:
@@ -419,10 +450,303 @@ def format_source_type(raw):
         name = m.group(2)
         if prefix in object_type_map:
             return f"{object_type_map[prefix]}.{name}"
+    # A bare kind without a dot can be a source too: meta-compile writes a manager
+    # (ДокументМенеджер) as a plain v8:Type; no "(все)" suffix — it is the manager
+    # type itself, not the class of objects.
+    m = re.match(r'^cfg:(\w+)$', raw)
+    if m and m.group(1) in object_type_map:
+        return object_type_map[m.group(1)]
     m = re.match(r'^cfg:(.+)$', raw)
     if m:
         return m.group(1)
     return raw
+
+
+# ── Config root, defined types, type-set glossary ───────────
+
+_type_set_glossary = {}
+_defined_type_cache = {}
+_config_root_probed = False
+_config_root_dir = None
+_in_type_set_expansion = False
+_composed_type_threshold = 5
+_collapsed_names = []
+
+
+def find_config_root_dir():
+    d = os.path.dirname(object_path)
+    for _ in range(8):
+        if not d:
+            break
+        if (os.path.isfile(os.path.join(d, "Ext", "ParentConfigurations.bin"))
+                or os.path.isfile(os.path.join(d, "Configuration.xml"))):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return None
+
+
+def get_config_root_dir():
+    global _config_root_probed, _config_root_dir
+    if not _config_root_probed:
+        _config_root_probed = True
+        _config_root_dir = find_config_root_dir()
+    return _config_root_dir
+
+
+def resolve_defined_type(dt_name):
+    if dt_name in _defined_type_cache:
+        return _defined_type_cache[dt_name]
+    global _in_type_set_expansion
+    res = {"Found": False, "Broken": False, "Members": []}
+    root = get_config_root_dir()
+    if root:
+        dt_path = os.path.join(root, "DefinedTypes", f"{dt_name}.xml")
+        if os.path.isfile(dt_path):
+            try:
+                dt_tree = etree.parse(dt_path)
+                tn = dt_tree.getroot().find(f"{{{NS['md']}}}DefinedType/{{{NS['md']}}}Properties/{{{NS['md']}}}Type")
+                if tn is not None:
+                    members = []
+                    _in_type_set_expansion = True
+                    try:
+                        for c in tn:
+                            if not isinstance(c.tag, str):
+                                continue
+                            local = etree.QName(c.tag).localname
+                            if local == "Type":
+                                members.append(format_single_type(c.text or "", tn))
+                            elif local == "TypeSet":
+                                members.append(format_single_type_set(c.text or ""))
+                    finally:
+                        _in_type_set_expansion = False
+                    res["Members"] = members
+                    res["Found"] = True
+            except Exception:
+                res["Broken"] = True
+            if not res["Found"]:
+                res["Broken"] = True
+    _defined_type_cache[dt_name] = res
+    return res
+
+
+def register_type_set(label, kind, name):
+    if _in_type_set_expansion:
+        return
+    if label in _type_set_glossary:
+        return
+    _type_set_glossary[label] = {"Kind": kind, "Name": name}
+
+
+def format_single_type_set(raw):
+    raw = re.sub(r'^d\d+p\d+:', 'cfg:', raw)
+    m = re.match(r'^cfg:DefinedType\.(.+)$', raw)
+    if m:
+        label = f"ОпределяемыйТип.{m.group(1)}"
+        register_type_set(label, "DefinedType", m.group(1))
+        return label
+    m = re.match(r'^cfg:Characteristic\.(.+)$', raw)
+    if m:
+        label = f"Характеристика.{m.group(1)}"
+        register_type_set(label, "Characteristic", m.group(1))
+        return label
+    if raw == "cfg:AnyRef":
+        return "ЛюбаяСсылка"
+    if raw == "cfg:AnyIBRef":
+        return "ЛюбаяСсылкаИБ"
+    m = re.match(r'^cfg:(\w+Ref)$', raw)
+    if m and m.group(1) in ref_type_map:
+        return f"{ref_type_map[m.group(1)]} (все)"
+    m = re.match(r'^cfg:(\w+)$', raw)
+    if m and m.group(1) in object_type_map:
+        return f"{object_type_map[m.group(1)]} (все)"
+    m = re.match(r'^cfg:(.+)$', raw)
+    if m:
+        return m.group(1)
+    return raw
+
+
+def get_type_set_glossary_lines():
+    lines = []
+    for label, entry in _type_set_glossary.items():
+        if entry["Kind"] == "Characteristic":
+            lines.append(f"  {label} — набор определяется данными ПВХ")
+            continue
+        dt = resolve_defined_type(entry["Name"])
+        if not dt["Found"]:
+            lines.append(f"  {label} — " + ("файл типа не разобран" if dt["Broken"]
+                                             else "файла типа нет в выгрузке"))
+            continue
+        members = list(dt["Members"])
+        if not members:
+            lines.append(f"  {label} — состав пуст")
+        elif len(members) <= _composed_type_threshold:
+            lines.append(f"  {label} → {' | '.join(members)}")
+        else:
+            lines.append(f"  {label} — типов: {len(members)}")
+            lines.append(f"    раскрыть: meta-info -ObjectPath DefinedTypes/{entry['Name']}.xml -Mode full")
+    return lines
+
+
+def format_md_object_ref(raw):
+    if not raw:
+        return ""
+    m = re.match(r'^(\w+)\.(.+)$', raw)
+    if m:
+        key = f"{m.group(1)}Ref"
+        if key in ref_type_map:
+            return f"{ref_type_map[key]}.{m.group(2)}"
+    return raw
+
+
+# ── Standard attributes ──────────────────────────────────────
+
+_std_attr_required_default = {
+    "Catalog": {"Owner": True, "Description": True},
+    "Document": {"Date": True},
+    "ExchangePlan": {"Description": True, "Code": True},
+    "ChartOfAccounts": {"Description": True, "Code": True},
+    "ChartOfCharacteristicTypes": {"Description": True},
+    "ChartOfCalculationTypes": {"Description": True},
+}
+
+
+def test_std_attr_required(props_node, attr_name, obj_type):
+    fc = find(props_node, f"md:StandardAttributes/xr:StandardAttribute[@name='{attr_name}']/xr:FillChecking")
+    if fc is not None:
+        return inner_text(fc) == "ShowError"
+    return _std_attr_required_default.get(obj_type, {}).get(attr_name, False)
+
+
+def new_std_attr(name, type_str, flags):
+    f = [x for x in (flags or []) if x]
+    flag_str = f"  [{', '.join(f)}]" if f else ""
+    return {"Name": name, "Type": type_str, "Flags": flag_str}
+
+
+def get_standard_attributes(props_node, obj_type, mode):
+    result = []
+    if props_node is None:
+        return result
+    if obj_type == "Catalog":
+        owners = []
+        for it in find_all(props_node, "md:Owners/xr:Item"):
+            owners.append(format_md_object_ref(inner_text(it)))
+        if owners:
+            req = "обязательный" if test_std_attr_required(props_node, "Owner", obj_type) else None
+            result.append(new_std_attr("Владелец", ", ".join(owners), [req]))
+    if obj_type == "ChartOfCharacteristicTypes":
+        vt = find(props_node, "md:Type")
+        if vt is not None:
+            cnt = len(find_all(vt, "v8:Type")) + len(find_all(vt, "v8:TypeSet"))
+            if cnt > _composed_type_threshold:
+                _collapsed_names.append("ТипЗначения")
+                type_str = f"Составной ({cnt})"
+            else:
+                type_str = format_type(vt)
+            if type_str:
+                result.append(new_std_attr("ТипЗначения", type_str, []))
+    if obj_type in ("Document", "BusinessProcess", "Task"):
+        req = "обязательный" if test_std_attr_required(props_node, "Date", obj_type) else None
+        result.append(new_std_attr("Дата", "Дата", [req]))
+    if obj_type in ("Document", "BusinessProcess", "Task"):
+        num_len = find(props_node, "md:NumberLength")
+        if num_len is not None and inner_text(num_len).isdigit() and int(inner_text(num_len)) > 0:
+            num_type = find(props_node, "md:NumberType")
+            nt = "Число" if num_type is not None and inner_text(num_type) == "Number" else "Строка"
+            flags = []
+            if test_std_attr_required(props_node, "Number", obj_type):
+                flags.append("обязательный")
+            num_per = find(props_node, "md:NumberPeriodicity")
+            if num_per is not None and inner_text(num_per) in number_period_map:
+                flags.append(number_period_map[inner_text(num_per)])
+            allowed = find(props_node, "md:NumberAllowedLength")
+            if allowed is not None and inner_text(allowed) == "Fixed":
+                flags.append("фикс. длина")
+            auto = find(props_node, "md:Autonumbering")
+            if auto is not None and inner_text(auto) == "true":
+                flags.append("авто")
+            result.append(new_std_attr("Номер", f"{nt}({inner_text(num_len)})", flags))
+    code_len = find(props_node, "md:CodeLength")
+    if code_len is not None and inner_text(code_len).isdigit() and int(inner_text(code_len)) > 0:
+        code_type = find(props_node, "md:CodeType")
+        ct = "Число" if code_type is not None and inner_text(code_type) == "Number" else "Строка"
+        flags = []
+        if test_std_attr_required(props_node, "Code", obj_type):
+            flags.append("обязательный")
+        allowed = find(props_node, "md:CodeAllowedLength")
+        if allowed is not None and inner_text(allowed) == "Fixed":
+            flags.append("фикс. длина")
+        result.append(new_std_attr("Код", f"{ct}({inner_text(code_len)})", flags))
+    desc_len = find(props_node, "md:DescriptionLength")
+    if desc_len is not None and inner_text(desc_len).isdigit() and int(inner_text(desc_len)) > 0:
+        req = "обязательный" if test_std_attr_required(props_node, "Description", obj_type) else None
+        result.append(new_std_attr("Наименование", f"Строка({inner_text(desc_len)})", [req]))
+    return result
+
+
+def get_standard_attributes_full(props_node, obj_type, obj_name):
+    self_ref = {
+        "Catalog": "СправочникСсылка", "ChartOfCharacteristicTypes": "ПВХСсылка",
+        "ChartOfAccounts": "ПланСчетовСсылка", "ChartOfCalculationTypes": "ПВРСсылка",
+        "ExchangePlan": "ПланОбменаСсылка", "Document": "ДокументСсылка",
+        "BusinessProcess": "БизнесПроцессСсылка", "Task": "ЗадачаСсылка",
+    }.get(obj_type, "")
+    if self_ref:
+        self_ref = f"{self_ref}.{obj_name}"
+    result = []
+    if self_ref:
+        result.append(new_std_attr("Ссылка", self_ref, []))
+    result.append(new_std_attr("ПометкаУдаления", "Булево", []))
+    hier = find(props_node, "md:Hierarchical")
+    is_hier = (hier is not None and inner_text(hier) == "true") or obj_type == "ChartOfAccounts"
+    if is_hier and self_ref:
+        result.append(new_std_attr("Родитель", self_ref, []))
+        ht = find(props_node, "md:HierarchyType")
+        if obj_type == "Catalog" and (ht is None or inner_text(ht) == "HierarchyFoldersAndItems"):
+            result.append(new_std_attr("ЭтоГруппа", "Булево", []))
+    if obj_type == "Document":
+        result.append(new_std_attr("Проведен", "Булево", []))
+    if obj_type == "ExchangePlan":
+        result += [new_std_attr("ЭтотУзел", "Булево", []),
+                   new_std_attr("НомерОтправленного", "Число", []),
+                   new_std_attr("НомерПринятого", "Число", [])]
+    if obj_type == "BusinessProcess":
+        result += [new_std_attr("Стартован", "Булево", []),
+                   new_std_attr("Завершен", "Булево", []),
+                   new_std_attr("ВедущаяЗадача", "ЗадачаСсылка", [])]
+    if obj_type == "Task":
+        result += [new_std_attr("Выполнена", "Булево", []),
+                   new_std_attr("БизнесПроцесс", "БизнесПроцессСсылка", []),
+                   new_std_attr("ТочкаМаршрута", "БизнесПроцессТочкаМаршрутаСсылка", [])]
+    if obj_type == "ChartOfAccounts":
+        result += [new_std_attr("Вид", "ВидСчета", []),
+                   new_std_attr("Забалансовый", "Булево", []),
+                   new_std_attr("Порядок", "Число", [])]
+    if obj_type == "ChartOfCalculationTypes":
+        result.append(new_std_attr("ПериодДействияБазовый", "Булево", []))
+    if obj_type in ("Catalog", "ChartOfCharacteristicTypes", "ChartOfAccounts", "ChartOfCalculationTypes"):
+        result += [new_std_attr("Предопределенный", "Булево", []),
+                   new_std_attr("ИмяПредопределенныхДанных", "Строка", [])]
+    return result
+
+
+def get_subscription_sources(source_node):
+    """Subscription sources come as explicit types (v8:Type) AND sets (v8:TypeSet:
+    a defined type or a whole class "all documents"). One XPath pass, document order.
+    Explicit types are separate so overview can collapse their count; sets are few
+    and always named."""
+    types = []
+    sets = []
+    for node in find_all(source_node, "v8:Type | v8:TypeSet"):
+        local = etree.QName(node.tag).localname
+        if local == "TypeSet":
+            sets.append(format_single_type_set(inner_text(node)))
+        else:
+            types.append(format_source_type(inner_text(node)))
+    return types, sets
 
 
 def get_http_endpoints(child_objs):
@@ -691,6 +1015,18 @@ if drill_name and child_objs is not None:
                 break
 
     if not drill_done:
+        # Drill-down by a standard attribute: its type/obligation is not in the
+        # attribute lists, so look it up in the standard-attribute model.
+        std_all = get_standard_attributes(props, md_type, "full") + \
+            get_standard_attributes_full(props, md_type, obj_name)
+        for sattr in std_all:
+            if sattr["Name"] == drill_name:
+                out(f"Стандартный реквизит: {drill_name}")
+                out(f"Тип: {sattr['Type']}{sattr['Flags']}")
+                drill_done = True
+                break
+
+    if not drill_done:
         print(f"[ERROR] '{drill_name}' not found in {obj_name}")
         sys.exit(1)
 
@@ -816,9 +1152,13 @@ if not drill_done:
                 es_parts.append(f"Обработчик: {h_name}")
             source = find(props, "md:Source")
             if source is not None:
-                src_count = len(find_all(source, "v8:Type"))
-                if src_count > 0:
-                    es_parts.append(f"Источники: {src_count}")
+                src_types, src_sets = get_subscription_sources(source)
+                total = len(src_types) + len(src_sets)
+                if total > 0:
+                    parts2 = list(src_sets)
+                    if src_types:
+                        parts2.append(f"явных типов: {len(src_types)}")
+                    es_parts.append(f"Источники ({total}): {', '.join(parts2)}")
             if es_parts:
                 out(" | ".join(es_parts))
 
@@ -994,16 +1334,20 @@ if not drill_done:
                 out(f"Обработчик: {h_name}")
             source = find(props, "md:Source")
             if source is not None:
-                src_types = []
-                for t in find_all(source, "v8:Type"):
-                    src_types.append(format_source_type(inner_text(t)))
-                if src_types:
-                    if mode == "full":
-                        out(f"Источники ({len(src_types)}):")
+                src_types, src_sets = get_subscription_sources(source)
+                total = len(src_types) + len(src_sets)
+                if total > 0:
+                    out(f"Источники ({total}):")
+                    # full prints everything (that is what the mode is for; the pager
+                    # bounds the length); overview collapses more than 5 explicit types.
+                    list_types = mode == "full" or len(src_types) <= _composed_type_threshold
+                    if list_types:
                         for s in src_types:
                             out(f"  {s}")
-                    else:
-                        out(f"Источники ({len(src_types)})")
+                    for s in src_sets:
+                        out(f"  {s}")
+                    if not list_types:
+                        out(f"  явных типов: {len(src_types)} (-Mode full)")
 
         # HTTPService
         if md_type == "HTTPService":
@@ -1050,6 +1394,18 @@ if not drill_done:
                     syn_text = f'"{v["Synonym"]}"' if v["Synonym"] and v["Synonym"] != v["Name"] else ""
                     out(f"  {padded} {syn_text}")
 
+        # Standard attributes: overview shows the ones set by object properties;
+        # full adds the predictable fields useful in a query.
+        std_attrs = get_standard_attributes(props, md_type, mode)
+        if mode == "full":
+            std_attrs += get_standard_attributes_full(props, md_type, obj_name)
+        if std_attrs:
+            out("")
+            out("Стандартные реквизиты:")
+            ml = get_max_name_len(std_attrs)
+            for sattr in std_attrs:
+                out(format_attr_line(sattr, ml))
+
         # Dimensions (registers)
         if md_type.endswith("Register") and child_objs is not None:
             dims = get_attributes(child_objs, "Dimension", True)
@@ -1069,6 +1425,84 @@ if not drill_done:
                 ml = get_max_name_len(res)
                 for r in res:
                     out(format_attr_line(r, ml))
+
+        # External data source: tables and functions
+        if md_type == "ExternalDataSource":
+            dlcm = find(props, "md:DataLockControlMode")
+            if dlcm is not None and inner_text(dlcm):
+                out(f"Блокировка данных: {inner_text(dlcm)}")
+            if child_objs is not None:
+                tables = get_simple_children(child_objs, "Table")
+                if tables:
+                    out("")
+                    out(f"Таблицы ({len(tables)}): {', '.join(tables)}")
+                fns = find_all(child_objs, "md:Function")
+                if fns:
+                    out("")
+                    out(f"Функции ({len(fns)}):")
+                    for fn in fns:
+                        fp = find(fn, "md:Properties")
+                        if fp is None:
+                            continue
+                        fn_name = inner_text(find(fp, "md:Name"))
+                        fn_expr = find(fp, "md:ExpressionInDataSource")
+                        fn_type = format_type(find(fp, "md:Type"))
+                        ret = find(fp, "md:ReturnValue")
+                        ret_text = "процедура" if ret is not None and inner_text(ret) == "false" else fn_type
+                        expr = inner_text(fn_expr) if fn_expr is not None else ""
+                        out(f"  {fn_name} → {expr}" + (f" : {ret_text}" if ret_text else ""))
+
+        # External data source table: properties and fields
+        if md_type == "Table":
+            def g(tag):
+                node = find(props, f"md:{tag}")
+                return inner_text(node) if node is not None else ""
+
+            def short(ref):
+                return ref.split(".")[-1] if ref else ""
+
+            head = []
+            table_type = g("TableType")
+            head.append("Вид: " + ("выражение" if table_type == "Expression" else "таблица"))
+            src = g("ExpressionInDataSource") if table_type == "Expression" else g("NameInDataSource")
+            if src:
+                head.append(f"в источнике: {src}")
+            head.append("данные: " + ("объектные" if g("TableDataType") == "ObjectData" else "необъектные"))
+            if g("ReadOnly") == "true":
+                head.append("только чтение")
+            out(" | ".join(head))
+            refs = []
+            keys = [short(inner_text(f)) for f in find_all(props, "md:KeyFields/xr:Field")]
+            if keys:
+                refs.append(f"ключ: {', '.join(keys)}")
+            for tag, label in (("PresentationField", "представление"), ("ParentField", "родитель"),
+                               ("DataVersionField", "версия данных")):
+                value = short(g(tag))
+                if value:
+                    refs.append(f"{label}: {value}")
+            ibs = [short(inner_text(f)) for f in find_all(props, "md:InputByString/xr:Field")]
+            if ibs:
+                refs.append(f"ввод по строке: {', '.join(ibs)}")
+            if refs:
+                out(" | ".join(refs))
+            if child_objs is not None:
+                fields = get_attributes(child_objs, "Field")
+                if fields:
+                    out("")
+                    out(f"Поля ({len(fields)}):")
+                    ml = get_max_name_len(fields)
+                    for f in fields:
+                        fp = f["Props"]
+                        marks = []
+                        nids = fp.find(f"{{{NS['md']}}}NameInDataSource")
+                        if nids is not None and nids.text and nids.text != f["Name"]:
+                            marks.append(f"→ {nids.text}")
+                        if (fp.findtext(f"{{{NS['md']}}}ReadOnly") or "") == "true":
+                            marks.append("только чтение")
+                        if (fp.findtext(f"{{{NS['md']}}}AllowNull") or "") == "true":
+                            marks.append("NULL")
+                        tail = f"  [{', '.join(marks)}]" if marks else ""
+                        out(f"  {f['Name'].ljust(ml)} {f['Type']}{tail}")
 
         # Attributes
         if child_objs is not None and md_type != "Enum":
@@ -1157,6 +1591,20 @@ if not drill_done:
             if commands:
                 out(f"Команды: {', '.join(commands)}")
 
+# Collapsed composition hint and the unique type-set glossary.
+if not drill_done and mode != "brief":
+    if _collapsed_names:
+        hints = ", ".join(f"-Name {n}" for n in _collapsed_names)
+        out("")
+        out(f"Полный состав типов: {hints}")
+    if _type_set_glossary:
+        glossary = get_type_set_glossary_lines()
+        if glossary:
+            out("")
+            out("Множества типов в составе:")
+            for line in glossary:
+                out(line)
+
 # ── Pagination and output ────────────────────────────────────
 
 total_lines = len(lines)
@@ -1175,9 +1623,63 @@ if limit > 0 and len(out_lines) > limit:
     shown.append(f"[ОБРЕЗАНО] Показано {limit} из {total_lines} строк. Используйте -Offset {offset + limit} для продолжения.")
     out_lines = shown
 
+def _guard_out_file(path):
+    """Read-only report writer: never overwrite the inspected source tree.
+
+    Local hardening (canonical .ps1 has no such guard): resolve the target with
+    realpath, refuse a target inside the dump root, the object file itself, a
+    symlink target and an existing hardlink to any file of the dump (realpath does
+    not reveal a hardlink's inode alias).
+    """
+    real = os.path.realpath(path)
+    obj_real = os.path.realpath(object_path)
+    if real == obj_real:
+        print(f"[ERROR] refusing -OutFile over the inspected object: {path}", file=sys.stderr)
+        sys.exit(1)
+    dump_root = None
+    if md_type not in ("ExternalDataProcessor", "ExternalReport"):
+        d = os.path.dirname(obj_real)
+        while d:
+            if os.path.isfile(os.path.join(d, "Configuration.xml")):
+                dump_root = os.path.realpath(d)
+                break
+            parent = os.path.dirname(d)
+            if parent == d:
+                break
+            d = parent
+    else:
+        dump_root = os.path.dirname(obj_real)
+    if dump_root:
+        try:
+            inside = os.path.commonpath([dump_root, real]) == dump_root
+        except ValueError:
+            inside = False
+        if inside:
+            print(f"[ERROR] refusing -OutFile inside the source dump: {path}", file=sys.stderr)
+            sys.exit(1)
+    if os.path.lexists(path):
+        if os.path.islink(path):
+            print(f"[ERROR] refusing -OutFile through a symlink: {path}", file=sys.stderr)
+            sys.exit(1)
+        st = os.stat(path)
+        if st.st_nlink > 1 and dump_root:
+            for dirpath, _dirs, files in os.walk(dump_root):
+                for fname in files:
+                    try:
+                        fs = os.stat(os.path.join(dirpath, fname))
+                    except OSError:
+                        continue
+                    if fs.st_ino == st.st_ino and fs.st_dev == st.st_dev:
+                        print(f"[ERROR] refusing -OutFile hardlinked into the source dump: {path}",
+                              file=sys.stderr)
+                        sys.exit(1)
+    return real
+
+
 if out_file:
     if not os.path.isabs(out_file):
         out_file = os.path.join(os.getcwd(), out_file)
+    out_file = _guard_out_file(out_file)
     with open(out_file, "w", encoding="utf-8-sig") as f:
         f.write("\n".join(out_lines))
     print(f"Output written to {out_file}")

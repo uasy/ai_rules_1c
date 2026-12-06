@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-# add-help v1.9 — Add built-in help to 1C object
+# add-help v1.26 — Add built-in help to 1C object
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with add-help.ps1 v1.26 (upstream 4a8f523): the format version comes from the
+#        object's own descriptor first (an external processor/report has no Configuration.xml
+#        above it), the language code is validated before any write, Help.xml is written in
+#        the dump canon (CRLF, no final newline), the HTML page is kept if it already exists,
+#        and the page skeleton carries the platform's paired <meta>/<link> tags.
 # Local: keeps the target file's line endings and adds no "&#13;" when it rewrites
 #        an existing XML file (tools/_shared/xml_eol.py).
 
@@ -28,6 +33,13 @@ import xml_eol  # noqa: E402
 
 def detect_format_version(d):
     while d:
+        ext_path = d + ".xml"
+        if os.path.isfile(ext_path):
+            with open(ext_path, "r", encoding="utf-8-sig", errors="replace") as f:
+                ext_head = f.read(2000)
+            ext_version = re.search(r'<MetaDataObject[^>]+version="(\d+\.\d+)"', ext_head)
+            if re.search(r'<(ExternalDataProcessor|ExternalReport)[ >]', ext_head) and ext_version:
+                return ext_version.group(1)
         cfg_path = os.path.join(d, "Configuration.xml")
         if os.path.isfile(cfg_path):
             with open(cfg_path, "r", encoding="utf-8-sig") as f:
@@ -43,23 +55,79 @@ def detect_format_version(d):
 
 
 def save_xml_with_bom(tree, path):
-    """Save XML tree to file with UTF-8 BOM."""
-    eol = xml_eol.target_eol(path)
+    """Save XML tree with UTF-8 BOM, the file's EOL style and its final-newline state."""
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    eol = "\r\n" if b"\r\n" in raw else "\n"
+    final_newline = raw.endswith(b"\n")
     xml_eol.normalise_layout(tree)
     xml_bytes = etree.tostring(tree, xml_declaration=True, encoding="UTF-8")
     xml_bytes = xml_bytes.replace(b"<?xml version='1.0' encoding='UTF-8'?>", b'<?xml version="1.0" encoding="utf-8"?>')
-    if not xml_bytes.endswith(b"\n"):
-        xml_bytes += b"\n"
     xml_bytes = xml_eol.apply(xml_bytes, eol)
+    if final_newline:
+        xml_bytes += eol.encode("ascii")
     with open(path, "wb") as f:
         f.write(b"\xef\xbb\xbf")
         f.write(xml_bytes)
 
 
 def write_text_with_bom(path, text):
-    """Write text to file with UTF-8 BOM."""
-    with open(path, "w", encoding="utf-8-sig") as f:
+    """Write LF text (the HTML page) with UTF-8 BOM, without EOL translation."""
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
         f.write(text)
+
+
+def write_xml_file(path, text):
+    """XML in the Configurator dump canon: CRLF separators, no final newline."""
+    text = text.replace("\r\n", "\n").replace("\n", "\r\n").rstrip("\r\n")
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        f.write(text)
+
+
+def assert_confined(path, root, what):
+    """Local hardening: the derived path must stay inside *root* after symlink resolution."""
+    path_real = os.path.realpath(os.path.abspath(path))
+    root_real = os.path.realpath(os.path.abspath(root))
+    try:
+        inside = os.path.commonpath([path_real, root_real]) == root_real
+    except ValueError:
+        inside = False
+    if not inside:
+        print(f"[ERROR] {what} '{path}' resolves outside '{root}' — refusing to write there.",
+              file=sys.stderr)
+        sys.exit(1)
+
+
+def parse_generated_xml(text, what):
+    """Local hardening: generated XML is parsed before any write."""
+    try:
+        etree.fromstring(text.encode("utf-8"))
+    except etree.XMLSyntaxError as exc:
+        print(f"[ERROR] {what} generated invalid XML: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+def test_lang_code(code):
+    """ru, en, ... — letters, digits, dash, underscore; Windows device names are refused."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', code or ''):
+        return False
+    if re.fullmatch(r'(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])', code or ''):
+        return False
+    return True
+
+
+def object_format_version(object_dir):
+    """The descriptor beside the object dir wins: help is a body of the object and the
+    platform loads both in one format version. Falls back to the walk-up lookup."""
+    object_full = os.path.abspath(object_dir).rstrip("/\\")
+    owner_xml = object_full + ".xml"
+    if os.path.isfile(owner_xml):
+        with open(owner_xml, "r", encoding="utf-8-sig", errors="replace") as f:
+            head = f.read(2000)
+        match = re.search(r'<MetaDataObject[^>]+version="(\d+\.\d+)"', head)
+        if match:
+            return match.group(1)
+    return detect_format_version(object_full)
 
 
 def main():
@@ -75,8 +143,6 @@ def main():
     lang = args.Lang
     src_dir = args.SrcDir
 
-    format_version = detect_format_version(os.path.abspath(src_dir))
-
     # --- Checks ---
 
     object_dir = os.path.join(src_dir, object_name)
@@ -84,6 +150,22 @@ def main():
 
     if not os.path.isdir(ext_dir):
         print(f"Каталог объекта не найден: {ext_dir}. Проверьте путь ObjectName (например Catalogs/МойСправочник).", file=sys.stderr)
+        sys.exit(1)
+
+    # Local hardening: -ObjectName is a path under SrcDir; a traversing value or a symlinked
+    # Ext/ must not reach outside it.
+    assert_confined(object_dir, src_dir, "Object directory")
+    assert_confined(ext_dir, object_dir, "Ext directory")
+
+    format_version = object_format_version(object_dir)
+
+    # The language code goes into the XML text and into the page file name, so it is checked
+    # before the write: an empty value would give a '.html' file and an empty <Page>, a path
+    # separator would write outside the page directory, and a reserved Windows device name
+    # would target the device itself.
+    if not test_lang_code(lang):
+        print(f"Недопустимый код языка: '{lang}'\nОжидается код вида ru, en (буквы, цифры, "
+              f"дефис, подчёркивание; имена устройств Windows недопустимы)", file=sys.stderr)
         sys.exit(1)
 
     help_xml_path = os.path.join(ext_dir, "Help.xml")
@@ -105,7 +187,8 @@ def main():
         '</Help>'
     )
 
-    write_text_with_bom(help_xml_path, help_xml)
+    parse_generated_xml(help_xml, "Help.xml")
+    write_xml_file(help_xml_path, help_xml)
 
     # --- 2. Help/<lang>.html ---
 
@@ -118,8 +201,8 @@ def main():
         '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN">\n'
         '<html>\n'
         '<head>\n'
-        '    <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>\n'
-        '    <link rel="stylesheet" type="text/css" href="v8help://service_book/service_style"/>\n'
+        '    <meta http-equiv="Content-Type" content="text/html; charset=utf-8"></meta>\n'
+        '    <link rel="stylesheet" type="text/css" href="v8help://service_book/service_style"></link>\n'
         '</head>\n'
         '<body>\n'
         f'    <h1>{object_name}</h1>\n'
@@ -128,7 +211,14 @@ def main():
         '</html>'
     )
 
-    write_text_with_bom(help_html_path, help_html)
+    # The descriptor refusal above looks at Help.xml only; the page can outlive it (a removed
+    # descriptor, a partial dump, a hand-written help). An unconditional write would silently
+    # erase the help text with exit 0.
+    if os.path.exists(help_html_path):
+        print(f"[WARN] Страница {lang}.html уже лежала на диске — содержимое сохранено, "
+              f"создан только дескриптор.")
+    else:
+        write_text_with_bom(help_html_path, help_html)
 
     # --- 3. Check IncludeHelpInContents in form metadata ---
 

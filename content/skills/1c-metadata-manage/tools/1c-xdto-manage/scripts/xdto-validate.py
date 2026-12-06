@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-# xdto-validate v1.1 — Validate a 1C XDTO package
+# xdto-validate v1.7 — Validate a 1C XDTO package
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+#
+# Synced with xdto-validate.ps1 v1.7 (upstream 4a8f523): the "stopped after N
+# errors" line in the report and the fixed="true" diagnosis that names the
+# platform's own rejection message. The .ps1's positional binding and
+# ProviderPath changes do not apply to argparse / os.path.
 
 import argparse
 import os
@@ -78,6 +83,51 @@ def iter_local(root, *names):
     return [e for e in root.iter() if isinstance(e.tag, str) and local_name(e) in names]
 
 
+PLATFORM_NS_LOWER = frozenset(ns.lower() for ns in PLATFORM_NS)
+
+
+class XmlRefused(Exception):
+    """A file the validator must not read: unsafe or unparsable XML."""
+
+
+def secure_root(path, label):
+    """Read XML without resolving entities or fetching anything, and refuse a
+    DTD or an entity reference.
+
+    A safety extension of the port: PowerShell's XmlDocument.Load behaviour for
+    internal DTD subsets is not proven here, so the port fails closed instead of
+    reading a document it cannot vouch for.
+    """
+    try:
+        tree = etree.parse(str(path), etree.XMLParser(resolve_entities=False,
+                                                      no_network=True,
+                                                      load_dtd=False,
+                                                      huge_tree=False))
+    except Exception as exc:  # noqa: BLE001
+        raise XmlRefused("%s не является корректным XML: %s" % (label, exc))
+    info = tree.docinfo
+    if info.doctype or info.internalDTD is not None:
+        raise XmlRefused("%s: объявлен DTD — отказ (небезопасный XML)" % label)
+    root = tree.getroot()
+    for node in root.iter():
+        if node.tag is etree.Entity:
+            raise XmlRefused("%s: ссылка на сущность — отказ (небезопасный XML)"
+                             % label)
+    return root
+
+
+def same_text(left, right):
+    """Compare two string values the way PowerShell `-eq` does.
+
+    Case-insensitive. Both operands must be strings: `None` here means an
+    absent XML attribute (PowerShell's GetAttribute would return "" instead),
+    not the PowerShell `$null` — and `$null -eq $null` is true in PowerShell,
+    so two absent values must not be reported as equal by this helper.
+    """
+    return (left is not None and right is not None
+            and left.lower() == right.lower())
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -97,7 +147,7 @@ def main():
 
     bin_path = md_path = None
     if os.path.isfile(package_path):
-        if os.path.basename(package_path) == "Package.bin":
+        if os.path.basename(package_path).lower() == "package.bin":
             bin_path = package_path
             pkg_dir = os.path.dirname(os.path.dirname(package_path))
             if os.path.isfile(pkg_dir + ".xml"):
@@ -136,21 +186,25 @@ def main():
             result = f"=== Validation OK: {file_name} ({checks} checks) ==="
         else:
             out_line("")
+            if R.stopped and R.errors >= R.max_errors:
+                out_line("Остановлено после %d ошибок (MaxErrors). Исправьте и запустите снова."
+                         % R.max_errors)
             out_line(f"=== Result: {R.errors} errors, {R.warnings} warnings ({checks} checks) ===")
             result = "\r\n".join(R.lines)
         print(result)
         if args.OutFile:
             with open(args.OutFile, "w", encoding="utf-8-sig", newline="") as f:
-                f.write("\r\n".join(R.lines) + "\r\n")
+                if R.lines:
+                    f.write("\r\n".join(R.lines) + "\r\n")
 
     # --- 1. Well-formedness ---
     try:
-        pkg = etree.parse(bin_path).getroot()
-    except Exception as e:
-        report_error(f"Package.bin не является корректным XML: {e}")
+        pkg = secure_root(bin_path, "Package.bin")
+    except XmlRefused as exc:
+        report_error(str(exc))
         finalize()
         sys.exit(1)
-    if local_name(pkg) != "package":
+    if local_name(pkg).lower() != "package":
         report_error(f"Ожидался корневой <package>, найден <{local_name(pkg)}>")
         finalize()
         sys.exit(1)
@@ -177,15 +231,16 @@ def main():
     for n in elements(pkg):
         ln = local_name(n)
         top_sequence.append(ln)
-        if ln == "import":
+        dispatch = ln.lower()
+        if dispatch == "import":
             imports.append(n.get("namespace"))
-        elif ln == "objectType":
+        elif dispatch == "objecttype":
             local_types.add(n.get("name"))
             object_type_names.add(n.get("name"))
-        elif ln == "valueType":
+        elif dispatch == "valuetype":
             local_types.add(n.get("name"))
             value_type_names.add(n.get("name"))
-        elif ln == "property" and n.get("name") is not None:
+        elif dispatch == "property" and n.get("name") is not None:
             global_props.add(n.get("name"))
 
     prev_rank, order_ok = -1, True
@@ -207,16 +262,17 @@ def main():
     # --- 4. Duplicate type names ---
     seen = set()
     for n in elements(pkg):
-        if local_name(n) not in ("objectType", "valueType"):
+        if local_name(n).lower() not in ("objecttype", "valuetype"):
             continue
         nm = n.get("name")
         if not nm:
             report_error(f"<{local_name(n)}> без атрибута name")
             continue
-        if nm in seen:
+        key = nm.lower()
+        if key in seen:
             report_error(f"Дублирующееся имя типа: {nm}")
         else:
-            seen.add(nm)
+            seen.add(key)
     if local_types:
         report_ok(f"{len(local_types)} тип(ов), имена уникальны")
 
@@ -244,12 +300,12 @@ def main():
             else:
                 ns, local = None, parts[0]
 
-        if ns in (XS_NS, XSI_NS):
-            if local == "anyType":
+        if same_text(ns, XS_NS) or same_text(ns, XSI_NS):
+            if local.lower() == "anytype":
                 any_type_props.append(el)
             return
-        if ns == target_ns:
-            if attr == "ref":
+        if same_text(ns, target_ns):
+            if attr.lower() == "ref":
                 if local not in global_props:
                     report_error(f'ref="{raw}" не разрешается: в пакете нет глобального '
                                  f'свойства "{local}"')
@@ -305,7 +361,8 @@ def main():
 
     # --- 8. nillable on attribute-form properties ---
     nill_attrs = [p.get("name") for p in iter_local(pkg, "property")
-                  if p.get("form") == "Attribute" and p.get("nillable") == "true"]
+                  if (p.get("form") or "").lower() == "attribute"
+                  and (p.get("nillable") or "").lower() == "true"]
     if nill_attrs:
         report_warn(f'Свойств с nillable="true" и form="Attribute": {len(nill_attrs)} '
                     f'({", ".join(str(n) for n in nill_attrs[:5])}). Спецификация XSD не '
@@ -315,7 +372,8 @@ def main():
     # --- 9. Facet consistency ---
     facet_checked = 0
     for t in iter_local(pkg, "valueType", "typeDef"):
-        if local_name(t) == "typeDef" and t.get(f"{{{XSI_NS}}}type") == "ObjectType":
+        if local_name(t).lower() == "typedef" \
+                and (t.get(f"{{{XSI_NS}}}type") or "").lower() == "objecttype":
             continue
         facet_checked += 1
         nm = t.get("name") or "(анонимный тип)"
@@ -330,12 +388,12 @@ def main():
         if td and fd and int(fd) > int(td):
             report_error(f"{nm} : fractionDigits ({fd}) больше totalDigits ({td})")
         ws = t.get("whiteSpace")
-        if ws and ws not in ("preserve", "replace", "collapse"):
+        if ws and ws.lower() not in ("preserve", "replace", "collapse"):
             report_error(f'{nm} : недопустимое whiteSpace="{ws}"')
         var = t.get("variety")
-        if var and var not in ("Atomic", "List", "Union"):
+        if var and var.lower() not in ("atomic", "list", "union"):
             report_error(f'{nm} : недопустимое variety="{var}"')
-        if var == "List" and t.get("itemType") is None:
+        if (var or "").lower() == "list" and t.get("itemType") is None:
             report_warn(f'{nm} : variety="List" без itemType')
         if R.stopped:
             break
@@ -348,7 +406,7 @@ def main():
     # --- 10. property form / bounds ---
     for p in iter_local(pkg, "property"):
         form = p.get("form")
-        if form and form not in ("Element", "Attribute", "Text"):
+        if form and form.lower() not in ("element", "attribute", "text"):
             report_error(f'Свойство "{p.get("name")}": недопустимое form="{form}"')
         ub = p.get("upperBound")
         if ub and ub != "-1" and int(ub) < 1:
@@ -370,8 +428,9 @@ def main():
                              f'значение задаётся в default (в XML-схеме признак и значение '
                              f'совмещены в fixed)')
             elif fx == "true" and p.get("default") is None:
-                report_error(f"Отсутствует фиксированное значение свойства '{p_name}': "
-                             f'есть fixed="true", нет default')
+                report_error(f'Свойство "{p_name}": fixed="true" без default — платформа '
+                             f"отвергает пакет («Отсутствует фиксированное значение свойства "
+                             f"'{p_name}'»)")
         if R.stopped:
             break
     if not R.stopped:
@@ -380,19 +439,21 @@ def main():
     # --- 10b. Structural consistency ---
     struct_ok = True
     for t in iter_local(pkg, "objectType", "typeDef"):
-        if local_name(t) == "typeDef" and t.get(f"{{{XSI_NS}}}type") != "ObjectType":
+        if local_name(t).lower() == "typedef" \
+                and (t.get(f"{{{XSI_NS}}}type") or "").lower() != "objecttype":
             continue
         tn = t.get("name") or "(анонимный тип)"
         prop_names = set()
         for c in elements(t):
-            if local_name(c) != "property":
+            if local_name(c).lower() != "property":
                 continue
             pn = c.get("name")
             if pn:
-                if pn in prop_names:
+                key = pn.lower()
+                if key in prop_names:
                     report_error(f'{tn} : дублирующееся имя свойства "{pn}"')
                     struct_ok = False
-                prop_names.add(pn)
+                prop_names.add(key)
         if R.stopped:
             break
 
@@ -402,7 +463,8 @@ def main():
             report_error(f'Свойство "{pn}": заданы одновременно name и ref — '
                          f'допустимо только одно')
             struct_ok = False
-        inline_type_def = next((c for c in elements(p) if local_name(c) == "typeDef"), None)
+        inline_type_def = next((c for c in elements(p)
+                                if local_name(c).lower() == "typedef"), None)
         if inline_type_def is not None and p.get("type") is not None:
             report_error(f'Свойство "{pn}": заданы одновременно type и вложенный <typeDef> — '
                          f'допустимо только одно')
@@ -417,7 +479,7 @@ def main():
     # An anonymous type inside a valueType defines the base type and carries no xsi:type
     for vt in iter_local(pkg, "valueType"):
         for c in elements(vt):
-            if local_name(c) != "typeDef":
+            if local_name(c).lower() != "typedef":
                 continue
             if c.get(f"{{{XSI_NS}}}type") is not None:
                 report_warn(f'{vt.get("name")} : у <typeDef> внутри <valueType> задан '
@@ -429,7 +491,7 @@ def main():
         if not b:
             continue
         parts = b.split(":")
-        if len(parts) != 2 or t.nsmap.get(parts[0]) != target_ns:
+        if len(parts) != 2 or not same_text(t.nsmap.get(parts[0]), target_ns):
             continue
         if parts[1] in value_type_names:
             report_error(f'{t.get("name")} : base="{b}" ссылается на valueType, а objectType '
@@ -440,7 +502,7 @@ def main():
         if not b:
             continue
         parts = b.split(":")
-        if len(parts) != 2 or t.nsmap.get(parts[0]) != target_ns:
+        if len(parts) != 2 or not same_text(t.nsmap.get(parts[0]), target_ns):
             continue
         if parts[1] in object_type_names:
             report_error(f'{t.get("name")} : base="{b}" ссылается на objectType, а valueType '
@@ -451,7 +513,7 @@ def main():
     for t in iter_local(pkg, "valueType", "typeDef"):
         if t.get("variety") != "Union" or t.get("memberTypes") is not None:
             continue
-        if not any(local_name(c) == "typeDef" for c in elements(t)):
+        if not any(local_name(c).lower() == "typedef" for c in elements(t)):
             tn = t.get("name") or "(анонимный тип)"
             report_warn(f'{tn} : variety="Union" без memberTypes и без вложенных типов — '
                         f'состав объединения пуст')
@@ -465,17 +527,22 @@ def main():
     # --- 11. Metadata object ---
     ns_md = {"md": MD_NS}
     if md_path:
-        md_root = etree.parse(md_path).getroot()
+        try:
+            md_root = secure_root(md_path, "объект метаданных")
+        except XmlRefused as exc:
+            report_error(str(exc))
+            finalize()
+            sys.exit(1)
         md_name = md_root.xpath("//md:XDTOPackage/md:Properties/md:Name", namespaces=ns_md)
         md_ns = md_root.xpath("//md:XDTOPackage/md:Properties/md:Namespace", namespaces=ns_md)
         if not md_name:
             report_error("В объекте метаданных не задано <Name>")
-        elif inner_text(md_name[0]) != file_name:
+        elif not same_text(inner_text(md_name[0]), file_name):
             report_error(f"<Name>{inner_text(md_name[0])}</Name> не совпадает с именем "
                          f'каталога "{file_name}"')
         else:
             report_ok(f"Объект метаданных: Name = {inner_text(md_name[0])}")
-        if md_ns and inner_text(md_ns[0]) != target_ns:
+        if md_ns and not same_text(inner_text(md_ns[0]), target_ns):
             report_error(f"<Namespace>{inner_text(md_ns[0])}</Namespace> не совпадает с "
                          f"targetNamespace пакета ({target_ns})")
         elif md_ns:
@@ -486,9 +553,14 @@ def main():
     # --- 12. Registration in Configuration.xml + namespace uniqueness ---
     config_xml = os.path.join(config_dir, "Configuration.xml")
     if os.path.isfile(config_xml):
-        cfg_root = etree.parse(config_xml).getroot()
+        try:
+            cfg_root = secure_root(config_xml, "Configuration.xml")
+        except XmlRefused as exc:
+            report_error(str(exc))
+            finalize()
+            sys.exit(1)
         registered = any(
-            inner_text(e) == file_name for e in
+            same_text(inner_text(e), file_name) for e in
             cfg_root.xpath("//md:Configuration/md:ChildObjects/md:XDTOPackage", namespaces=ns_md))
         if registered:
             report_ok("Зарегистрирован в Configuration.xml")
@@ -505,16 +577,20 @@ def main():
                 if not os.path.isfile(ob):
                     continue
                 try:
-                    ons = etree.parse(ob).getroot().get("targetNamespace")
+                    ons = secure_root(ob, "пакет конфигурации") \
+                        .get("targetNamespace") or ""
                 except Exception:
                     continue
                 known_ns[ons] = name
-                if name != file_name and ons == target_ns:
+                if not same_text(name, file_name) and same_text(ons, target_ns):
                     clash.append(name)
             # The platform rejects a package when an imported namespace is absent
             # from the configuration: «Ошибка проверки модели XDTO: xdto-package-3.3
             # … не определен»
-            missing = [i for i in imports if i not in known_ns and i not in PLATFORM_NS]
+            known_ns_lower = {key.lower() for key in known_ns}
+            missing = [i for i in imports
+                       if (i or "").lower() not in known_ns_lower
+                       and (i or "").lower() not in PLATFORM_NS_LOWER]
             if missing:
                 report_error("Импортируемые пакеты не определены в конфигурации: "
                              + ", ".join(missing)

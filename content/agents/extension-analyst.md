@@ -1,6 +1,6 @@
 ---
 name: 1c-extension-analyst
-description: "Read-and-report 1C extension (CFE) auditor: why an extension diverges from the base configuration, as a customer-facing Markdown report; never edits either. Use PROACTIVELY for extension audits, before an update, or to scope an extension down."
+description: "Read-only CFE extension audit: why it changes the base configuration."
 modelTier: coding
 tools: ["Read", "Write", "Edit", "Grep", "Glob", "Shell", "MCP"]
 isSubagent: true

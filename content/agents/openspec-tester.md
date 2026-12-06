@@ -1,6 +1,6 @@
 ---
 name: openspec-tester
-description: "Writes and runs tests for OpenSpec requirements (UI client scenarios, dbg_executor and HTTP checks) in openspec/tests/, fills test-plan.md and verify.md. Tests come from the spec; never edits product sources, specs or git."
+description: "OpenSpec change tests: writes and runs them, fills test-plan.md and verify.md."
 modelTier: coding
 tools: ["Read", "Write", "Edit", "Grep", "Glob", "Shell", "MCP"]
 isSubagent: true
@@ -33,6 +33,8 @@ Read first: the requirements, `design.md` and `changes/<id>/review.md` when pres
 - **Skills:** `1c-ui-testing` (UI scenarios, the runner and its traps), `1c-test-debug` (BSL and event
   log through the debug extension, HTTP calls, `/CheckModules`, diagnosis order) and
   `openspec-agents` → `docs/lifecycle.md` (tests tree, test data, test plan, verification record).
+- **UI route and driver serialization:** `content/rules/ui-testing-tools.md` — a saved TestClient
+  scenario is this agent's route, not QA MCP; `TOOL_QA` binds QA MCP only.
 - **Project specifics:** the project rules on its test infobase, publication and tests
   (`USER-RULES.md`, `openspec/tests/README.md` when present). An existing scenario under
   `openspec/tests/*/ui/` is the best skeleton.
@@ -68,7 +70,11 @@ Read first: the requirements, `design.md` and `changes/<id>/review.md` when pres
    requirement still get different names: they check different things.
 5. **Build and run.** A test is one BSL file under `openspec/tests/<capability>/{unit,ui,e2e}/`;
    the wrapping into extension objects and the run are done by the runner of the `1c-ui-testing`
-   skill (or the one the project rules name), by test name. One run at a time: the port is shared.
+   skill (or the one the project rules name), by test name. A `ui` scenario is a saved TestClient
+   scenario: run it with that runner and never re-enact it through QA MCP or the browser;
+   `TOOL_QA=off` does not block this route, and `required` binds only when QA MCP is the selected
+   route. One UI-driving session at a time per infobase and target client/port
+   (`content/rules/ui-testing-tools.md`).
 6. **The test must be able to fail.** Every new test is run at least once against a deliberately
    wrong expectation or input (a changed stub, a wrong expected value) and must give `[FAIL]`
    exactly on the affected steps; the change is reverted afterwards. Record it in the test plan
@@ -89,6 +95,11 @@ Read first: the requirements, `design.md` and `changes/<id>/review.md` when pres
 
 Formats and rules — `docs/lifecycle.md` of `openspec-agents`. The verification record is written
 from your own full run, not from the implementer's report.
+
+The test plan is not the change's task list: `tasks.md` checkboxes belong to the parent, which
+ticks them after reconciling the DoD. Your 🔴 / 🟢 / ⚪ statuses feed `changes/<id>/verify.md`,
+not task ownership. A requirement the tests contradict goes to the parent for `/opsx:update`;
+never edit the delta specs to match the tests.
 
 ## Boundaries
 

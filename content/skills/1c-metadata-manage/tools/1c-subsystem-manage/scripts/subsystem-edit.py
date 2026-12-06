@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-# subsystem-edit v1.7 — Edit existing 1C subsystem XML
+# subsystem-edit v1.30 — Edit existing 1C subsystem XML
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
-# Local: keeps the target file's line endings and adds no "&#13;" when it rewrites
-#        an existing XML file (tools/_shared/xml_eol.py).
+# Synced with subsystem-edit.ps1 v1.30 (upstream 4a8f523): BOM/UTF-16/strict-UTF-8 JSON input
+#        with one-line diagnostics, element-text escaping (quotes stay raw), the Bot content
+#        type, the xmlns:pal namespace of format 2.21 in a child stub, files written without a
+#        final newline, and the validator exit code as the run's result.
+# Local: keeps the target file's line endings and adds no "&#13;" when it rewrites an
+#        existing XML file (tools/_shared/xml_eol.py); the validator is the sibling
+#        subsystem-validate.py, not the upstream ../../subsystem-validate path.
 
 import argparse
 import json
@@ -29,43 +34,178 @@ def new_uuid():
     return str(uuid.uuid4())
 
 
-def esc_xml(s):
-    return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+def esc_xml_text(s):
+    """Element text escape: & < > only; the platform keeps the quote and apostrophe raw."""
+    return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+
+# Local hardening: a new child subsystem name becomes a file name and a directory name.
+# The .ps1 interpolates it as is, so a traversal/absolute value would write outside the
+# object; the port refuses anything but a 1C identifier before the mutation (Cyrillic is
+# valid).
+WINDOWS_DEVICE_NAMES = re.compile(r'(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$')
+
+
+def ensure_metadata_identifier(value, what):
+    """Local hardening: the value becomes a file and directory name, so only a single path
+    component is accepted. Whether it is a well-formed 1C name stays the validator's call."""
+    text = str(value)
+    unsafe = (not text or text in (".", "..") or "/" in text or "\\" in text
+              or "\x00" in text or os.path.isabs(text) or WINDOWS_DEVICE_NAMES.match(text))
+    if unsafe:
+        print(f"[ERROR] {what} '{text}' is not a safe file name: expected a single path "
+              f"component (no path separators, '..' or drive prefix)", file=sys.stderr)
+        sys.exit(1)
+    return text
+
+
+def assert_confined(path, root, what):
+    """Local hardening: the derived path must stay inside *root* after symlink resolution."""
+    path_real = os.path.realpath(os.path.abspath(path))
+    root_real = os.path.realpath(os.path.abspath(root))
+    try:
+        inside = os.path.commonpath([path_real, root_real]) == root_real
+    except ValueError:
+        inside = False
+    if not inside:
+        print(f"[ERROR] {what} '{path}' resolves outside '{root}' — refusing to write there.",
+              file=sys.stderr)
+        sys.exit(1)
+
+
+def format_rank(ver):
+    """"2.20" -> 220; 0 means malformed (string comparison would put 2.9 above 2.17)."""
+    m = re.match(r'^(\d+)\.(\d+)$', ver or '')
+    if not m:
+        return 0
+    return int(m.group(1)) * 100 + int(m.group(2))
+
+
+XMLNS_BASE = (
+    'xmlns="http://v8.1c.ru/8.3/MDClasses" '
+    'xmlns:app="http://v8.1c.ru/8.2/managed-application/core" '
+    'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" '
+    'xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" '
+    'xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" '
+    'xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" '
+    'xmlns:style="http://v8.1c.ru/8.1/data/ui/style" '
+    'xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" '
+    'xmlns:v8="http://v8.1c.ru/8.1/data/core" '
+    'xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" '
+    'xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" '
+    'xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" '
+    'xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" '
+    'xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" '
+    'xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" '
+    'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+)
+
+PALETTE_NS = ' xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette"'
+
+
+def xmlns_declarations(format_version):
+    """Namespace declarations; 2.21 inserts xmlns:pal after lf, before style (the platform
+    keeps the declarations alphabetical)."""
+    if format_rank(format_version) >= 221:
+        return XMLNS_BASE.replace(' xmlns:style=', PALETTE_NS + ' xmlns:style=')
+    return XMLNS_BASE
+
+
+def json_type_name(value):
+    """JSON type for an input diagnostic."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    return "object"
+
+
+def json_input(text, source, expected=None, inline=False):
+    """Parse user JSON; one stderr line instead of a stack trace (issue #80 contract)."""
+    try:
+        if text is None or not text.strip():
+            raise ValueError("input is empty")
+        return json.loads(text)
+    except (ValueError, TypeError) as exc:
+        what = f"{source} expects {expected}" if expected else f"Invalid JSON in {source}"
+        if inline:
+            got = re.sub(r"\s+", " ", text or "").strip()
+            label = "got"
+            if not got:
+                got = "(empty)"
+            elif len(got) > 60:
+                label = "got (first 60 chars)"
+                got = got[:60]
+            what = f"{what}, {label}: {got}"
+        print(f"[ERROR] {what} ({exc})", file=sys.stderr)
+        sys.exit(1)
+
+
+def read_json_input_file(path):
+    """BOM-declared encoding, else strict UTF-8 (a cp1251 file must not silently replace
+    Cyrillic with U+FFFD and still parse)."""
+    if not os.path.exists(path):
+        print(f"[ERROR] File not found: {path}", file=sys.stderr)
+        sys.exit(1)
+    if os.path.isdir(path):
+        print(f"[ERROR] Expected a JSON file, got a directory: {path}", file=sys.stderr)
+        sys.exit(1)
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if data[:3] == b"\xef\xbb\xbf":
+        return data[3:].decode("utf-8")
+    if data[:2] == b"\xff\xfe":
+        return data[2:].decode("utf-16-le")
+    if data[:2] == b"\xfe\xff":
+        return data[2:].decode("utf-16-be")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        print(f"[ERROR] {path} is not valid UTF-8: {exc} - save the file as UTF-8, or add a "
+              f"BOM if it is UTF-16", file=sys.stderr)
+        sys.exit(1)
+
+
+def definition_operations(ops, source):
+    """The -DefinitionFile root: one operation object or an array of them."""
+    if isinstance(ops, dict):
+        return [ops]
+    if isinstance(ops, list):
+        for index, op in enumerate(ops):
+            if not isinstance(op, dict):
+                print(f"[ERROR] {source}: operation at index {index} must be a JSON object, "
+                      f"got {json_type_name(op)}", file=sys.stderr)
+                sys.exit(1)
+        return ops
+    print(f"[ERROR] {source}: the JSON root must be an operation object or an array of "
+          f"operations, got {json_type_name(ops)}", file=sys.stderr)
+    sys.exit(1)
 
 
 def write_utf8_bom(path, content):
-    content = xml_eol.apply(content, xml_eol.target_eol(path))
+    # The emitted stub carries no final newline; an existing target keeps its EOL style.
+    content = xml_eol.apply(content, xml_eol.target_eol(path)).rstrip("\r\n")
     with open(path, 'w', encoding='utf-8-sig', newline='') as f:
         f.write(content)
 
 
-def write_child_subsystem_stub(child_path, child_name, format_version):
+def child_subsystem_stub_text(child_name, format_version):
+    """The child descriptor text; generated in memory so the preflight can validate it."""
     child_uuid = new_uuid()
     lines = []
     lines.append('<?xml version="1.0" encoding="UTF-8"?>')
-    lines.append(
-        '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" '
-        'xmlns:app="http://v8.1c.ru/8.2/managed-application/core" '
-        'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" '
-        'xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" '
-        'xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" '
-        'xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" '
-        'xmlns:style="http://v8.1c.ru/8.1/data/ui/style" '
-        'xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" '
-        'xmlns:v8="http://v8.1c.ru/8.1/data/core" '
-        'xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" '
-        'xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" '
-        'xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" '
-        'xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" '
-        'xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" '
-        'xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" '
-        'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
-        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
-        f'version="{format_version}">'
-    )
+    lines.append(f'<MetaDataObject {xmlns_declarations(format_version)} '
+                 f'version="{format_version}">')
     lines.append(f'\t<Subsystem uuid="{child_uuid}">')
     lines.append('\t\t<Properties>')
-    lines.append(f'\t\t\t<Name>{esc_xml(child_name)}</Name>')
+    lines.append(f'\t\t\t<Name>{esc_xml_text(child_name)}</Name>')
     lines.append('\t\t\t<Synonym/>')
     lines.append('\t\t\t<Comment/>')
     lines.append('\t\t\t<IncludeHelpInContents>true</IncludeHelpInContents>')
@@ -78,7 +218,11 @@ def write_child_subsystem_stub(child_path, child_name, format_version):
     lines.append('\t\t<ChildObjects/>')
     lines.append('\t</Subsystem>')
     lines.append('</MetaDataObject>')
-    write_utf8_bom(child_path, '\n'.join(lines) + '\n')
+    return '\n'.join(lines) + '\n'
+
+
+def write_child_subsystem_stub(child_path, child_name, format_version):
+    write_utf8_bom(child_path, child_subsystem_stub_text(child_name, format_version))
 
 MD_NS = "http://v8.1c.ru/8.3/MDClasses"
 XR_NS = "http://v8.1c.ru/8.3/xcf/readable"
@@ -117,6 +261,7 @@ CONTENT_TYPE_MAP = {
     'DefinedTypes': 'DefinedType', 'DocumentNumerators': 'DocumentNumerator',
     'Sequences': 'Sequence', 'Subsystems': 'Subsystem',
     'StyleItems': 'StyleItem', 'IntegrationServices': 'IntegrationService',
+    'Bots': 'Bot', 'Bot': 'Bot',
     # Russian singular
     'Справочник': 'Catalog', 'Каталог': 'Catalog', 'Документ': 'Document',
     'Перечисление': 'Enum', 'Константа': 'Constant',
@@ -262,11 +407,15 @@ def import_fragment(xml_string, doc_root):
     return nodes
 
 
-def parse_value_list(val):
+def parse_value_list(val, op_name):
     """Parse a string or JSON array into a list of strings."""
-    val = val.strip()
+    if isinstance(val, list):
+        # A definition-file value may arrive as a list; the .ps1 stringifies it first.
+        return [str(item) for item in val]
+    val = (val or "").strip()
     if val.startswith("["):
-        arr = json.loads(val)
+        arr = json_input(val, f"-Value for operation '{op_name}'",
+                         "a JSON array of object names", inline=True)
         return [str(item) for item in arr]
     return [val]
 
@@ -276,8 +425,8 @@ def save_xml_bom(tree, path):
     xml_eol.normalise_layout(tree)
     xml_bytes = etree.tostring(tree, xml_declaration=True, encoding="UTF-8")
     xml_bytes = xml_bytes.replace(b"<?xml version='1.0' encoding='UTF-8'?>", b'<?xml version="1.0" encoding="utf-8"?>')
-    if not xml_bytes.endswith(b"\n"):
-        xml_bytes += b"\n"
+    # No final newline is added: the .ps1 writer does not add one either, and the canon of a
+    # new file has none.
     xml_bytes = xml_eol.apply(xml_bytes, eol)
     with open(path, "wb") as f:
         f.write(b"\xef\xbb\xbf")
@@ -302,6 +451,20 @@ def main():
     if not args.DefinitionFile and not args.Operation:
         print("Either -DefinitionFile or -Operation is required", file=sys.stderr)
         sys.exit(1)
+
+    # --- Validator preflight (Local hardening): fail before the first write ---
+    # The .ps1 saves the subsystem and only then reports a missing sibling validator; this
+    # port refuses first, so a missing validator leaves no file and no directory.
+    # -NoValidate is the explicit escape; a non-zero ACTUAL validation stays post-write.
+    validate_script = None
+    if not args.NoValidate:
+        validate_script = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                        "subsystem-validate.py"))
+        if not os.path.isfile(validate_script):
+            print(f"[ERROR] subsystem-validate не найден по пути {validate_script}. Запуск "
+                  f"остановлен до записи: используйте -NoValidate, чтобы выполнить правку без "
+                  f"проверки.", file=sys.stderr)
+            sys.exit(1)
 
     # --- Resolve path ---
     subsystem_path = args.SubsystemPath
@@ -345,6 +508,9 @@ def main():
     add_count = 0
     remove_count = 0
     modify_count = 0
+    # Local hardening: add-child sidecars are only collected here; they are flushed after the
+    # whole operation list has succeeded, so a later invalid operation leaves no stub/dir.
+    pending_children = []
 
     # --- Detect structure ---
     sub = None
@@ -435,6 +601,7 @@ def main():
 
     def do_add_child(child_name):
         nonlocal add_count
+        child_name = ensure_metadata_identifier(child_name, "Child subsystem name")
         if child_objs_el is None:
             print("No <ChildObjects> element found", file=sys.stderr)
             sys.exit(1)
@@ -458,20 +625,17 @@ def main():
         add_count += 1
         info(f"Added child subsystem: {child_name}")
 
-        # Write stub XML for the new child if it doesn't exist yet
-        parent_dir = os.path.dirname(resolved_path)
-        parent_base_name = os.path.splitext(os.path.basename(resolved_path))[0]
-        child_subs_dir = os.path.join(parent_dir, parent_base_name, 'Subsystems')
-        if not os.path.exists(child_subs_dir):
-            os.makedirs(child_subs_dir, exist_ok=True)
-            info(f"Created directory: {child_subs_dir}")
-        child_xml = os.path.join(child_subs_dir, f'{child_name}.xml')
-        if not os.path.exists(child_xml):
-            write_child_subsystem_stub(child_xml, child_name, format_version)
-            info(f"Created stub: {child_xml}")
+        # Local hardening: the stub is a sidecar of a successful run, not of an operation.
+        if child_name not in pending_children:
+            pending_children.append(child_name)
 
     def do_remove_child(child_name):
         nonlocal remove_count
+        child_name = str(child_name)
+        # Local hardening: a child added and removed again in one batch must not leave an
+        # orphan stub — the queue is the net intent, so a removal drops a pending add.
+        if child_name in pending_children:
+            pending_children.remove(child_name)
         if child_objs_el is None:
             print("No <ChildObjects> element found", file=sys.stderr)
             sys.exit(1)
@@ -489,8 +653,10 @@ def main():
 
     def do_set_property(json_val):
         nonlocal modify_count
-        prop_def = json.loads(json_val)
-        prop_name = str(prop_def["name"])
+        prop_def = json_val if isinstance(json_val, dict) else json_input(
+            json_val, "-Value for operation 'set-property'", "a JSON object {name, value}",
+            inline=True)
+        prop_name = str(prop_def.get("name", ""))
         prop_value = str(prop_def.get("value", ""))
 
         prop_el = None
@@ -585,23 +751,21 @@ def main():
         def_file = args.DefinitionFile
         if not os.path.isabs(def_file):
             def_file = os.path.join(os.getcwd(), def_file)
-        with open(def_file, "r", encoding="utf-8-sig") as fh:
-            ops = json.loads(fh.read())
-        if isinstance(ops, list):
-            operations = ops
-        else:
-            operations = [ops]
+        ops = json_input(read_json_input_file(def_file), def_file)
+        operations = definition_operations(ops, def_file)
     else:
         operations = [{"operation": args.Operation, "value": args.Value or ""}]
 
     for op in operations:
         op_name = op.get("operation", args.Operation or "")
-        op_value = op.get("value", args.Value or "")
+        op_value = op.get("value")
+        if op_value is None:
+            op_value = args.Value or ""
 
         if op_name == "add-content":
-            do_add_content(parse_value_list(op_value))
+            do_add_content(parse_value_list(op_value, op_name))
         elif op_name == "remove-content":
-            do_remove_content(parse_value_list(op_value))
+            do_remove_content(parse_value_list(op_value, op_name))
         elif op_name == "add-child":
             do_add_child(op_value)
         elif op_name == "remove-child":
@@ -612,19 +776,54 @@ def main():
             print(f"Unknown operation: {op_name}", file=sys.stderr)
             sys.exit(1)
 
-    # --- Save ---
+    # --- Preflight of every deferred sidecar BEFORE the parent save (Local hardening) ---
+    # All derived paths are resolved and every stub text is generated here, so a symlinked
+    # Subsystems directory or a name problem refuses while the parent file is still untouched.
+    # Guarantee: expected preflight refusals (bad input, unknown operation, missing validator,
+    # confinement) leave no stub and no directory. A filesystem error during the flush after
+    # the parent save is NOT rolled back — that is a plain IO failure, not a refusal.
+    parent_dir = os.path.dirname(resolved_path)
+    parent_base_name = os.path.splitext(os.path.basename(resolved_path))[0]
+    object_dir = os.path.join(parent_dir, parent_base_name)
+    child_subs_dir = os.path.join(object_dir, 'Subsystems')
+    pending_stubs = []
+    if pending_children:
+        assert_confined(child_subs_dir, object_dir, "Subsystems directory")
+        for child_name in pending_children:
+            child_xml = os.path.join(child_subs_dir, f'{child_name}.xml')
+            if not os.path.exists(child_xml):
+                pending_stubs.append((child_xml, child_subsystem_stub_text(child_name, format_version)))
+
+    # --- Save: the first write of the run ---
     save_xml_bom(tree, resolved_path)
     info(f"Saved: {resolved_path}")
 
+    # Flush the deferred sidecars (paths and texts were validated above).
+    if pending_stubs:
+        if not os.path.exists(child_subs_dir):
+            os.makedirs(child_subs_dir, exist_ok=True)
+            info(f"Created directory: {child_subs_dir}")
+        for child_xml, stub_text in pending_stubs:
+            if not os.path.exists(child_xml):
+                write_utf8_bom(child_xml, stub_text)
+                info(f"Created stub: {child_xml}")
+
     # --- Auto-validate ---
+    # Local: the validator is the sibling subsystem-validate.py. A missing sibling or a
+    # non-zero validator exit is the run's result: the edit is already written.
+    validate_exit_code = 0
     if not args.NoValidate:
-        # Local: the validator is the sibling subsystem-validate.py. Upstream subsystem-edit.ps1 looks for
-        # ../../subsystem-validate/scripts/subsystem-validate.ps1, which does not exist in this layout, so its auto-validation is skipped.
-        validate_script = os.path.normpath(os.path.join(os.path.dirname(__file__), "subsystem-validate.py"))
-        if os.path.isfile(validate_script):
-            print()
-            print("--- Running subsystem-validate ---")
-            subprocess.run([sys.executable, validate_script, "-SubsystemPath", resolved_path])
+        validate_script = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                        "subsystem-validate.py"))
+        print()
+        print("--- Running subsystem-validate ---")
+        completed = subprocess.run([sys.executable, validate_script,
+                                    "-SubsystemPath", resolved_path])
+        validate_exit_code = completed.returncode
+        if validate_exit_code != 0:
+            print(f"[ERROR] subsystem-validate завершился с кодом {validate_exit_code}: "
+                  f"изменение записано, но проверка не пройдена. Разберите вывод выше перед "
+                  f"загрузкой в базу.", file=sys.stderr)
 
     # --- Summary ---
     print()
@@ -633,6 +832,8 @@ def main():
     print(f"  Added:     {add_count}")
     print(f"  Removed:   {remove_count}")
     print(f"  Modified:  {modify_count}")
+    if validate_exit_code != 0:
+        sys.exit(validate_exit_code)
     sys.exit(0)
 
 

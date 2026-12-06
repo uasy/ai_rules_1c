@@ -2,7 +2,7 @@
 # reference-finder v1.0 — find why a 1C extension adopted (borrowed) a base-config
 # object with no real changes of its own: composite-type reference vs code/query reference.
 #
-# Companion to 1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-diff.py (-Mode A).
+# Companion to 1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-diff.py (overview).
 # Run cfe-diff first to get the [BORROWED] object list; for every borrowed object
 # that shows zero own attrs/TS/forms, run this tool to find (or rule out) the reason
 # it needed to be adopted at all.
@@ -200,7 +200,7 @@ def has_own_ext_content(extension_path, type_dir, name):
     means the extension deliberately created a hook there. This is a separate, prior
     question to "why was this object adopted at all": an object with its own Ext
     content is self-explanatory and does not need an external reference to justify
-    adoption. Run cfe-diff -Mode A for the exact own-attrs/own-TS/own-forms counts."""
+    adoption. Run cfe-diff for the exact own-attrs/own-TS/own-forms counts."""
     obj_dir = os.path.join(extension_path, type_dir, name)
     if not os.path.isdir(obj_dir):
         return False
@@ -279,7 +279,7 @@ def analyze_special(extension_path, obj_type, name):
     if own_content or declared:
         what = ", ".join(declared) if declared else "Ext/ presence"
         print(f"  [OWN CONTENT] the extension adds to this object itself ({what}) — "
-              "adoption is self-explanatory; see cfe-diff -Mode A for the detail.")
+              "adoption is self-explanatory; see cfe-diff for the detail.")
 
     xml_hits = []
     for tpl in spec["xml"]:
@@ -339,7 +339,7 @@ def analyze_object(extension_path, obj_type, name):
     if own_content:
         print("  [OWN CONTENT] object has its own Ext/ presence (module/form/template) — "
               "adoption is self-explanatory regardless of external references; "
-              "see cfe-diff -Mode A for exact own-attrs/own-TS/own-forms counts.")
+              "see cfe-diff for exact own-attrs/own-TS/own-forms counts.")
 
     type_hits = []
     if spec["ref"]:

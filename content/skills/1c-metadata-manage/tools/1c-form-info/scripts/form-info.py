@@ -1,11 +1,24 @@
 #!/usr/bin/env python3
-# form-info v1.5 — Analyze 1C managed form structure
-# Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# form-info v1.16 — Analyze 1C managed form structure (Python port)
+# Source: https://github.com/Nikolay-Shirokov/cc-1c-skills, synced at
+#         4fc37e1f992057847228a69837337bd3c141c059 — the same upstream state the
+#         vendored form-info.ps1 was synced from (v1.16).
+# Licence: MIT, Copyright (c) 2025-2026 Nick Shirokov. Full notice and permission
+#          text: ../../../NOTICE.md (installed as
+#          skills/1c-metadata-manage/NOTICE.md).
+# Local: the support status comes from `support_guard.get_support_status_for_path`
+#        (`.dev.env` SUPPORT_GUARD, fail closed), not from a direct
+#        ParentConfigurations.bin read; everything else follows v1.16 — -Handlers with
+#        the BSL scanner and line ranges, AllowedLength / AllowedSign in the type
+#        summary, the new element tags and own command panels, the items-standard-
+#        command binding, the table command-bar name, the BaseForm / -Handlers hints
+#        and the hint repetition after truncation.
 
 import argparse
 import os
 import re
 import sys
+
 from lxml import etree
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_shared"))
@@ -24,17 +37,18 @@ NSMAP = {
     "dcsset": "http://v8.1c.ru/8.1/data-composition-system/settings",
 }
 
-# --- Skip elements ---
-
+# Only the companions the platform writes for every element are skipped in the tree;
+# command panels and context menus are shown when they carry something of their own.
 SKIP_ELEMENTS = {
     "ExtendedTooltip",
-    "ContextMenu",
-    "AutoCommandBar",
     "SearchStringAddition",
     "ViewStatusAddition",
     "SearchControlAddition",
-    "ColumnGroup",
 }
+
+GUID_RE = re.compile(r'^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$')
+DECL_RE = re.compile(r'^\s*(?:(?:Асинх|Async)\s+)?(?:Процедура|Функция|Procedure|Function)\s+([\w]+)\s*\(', re.I)
+PROC_END_RE = re.compile(r'(^|;)\s*(?:КонецПроцедуры|КонецФункции|EndProcedure|EndFunction)(?![\w])', re.I)
 
 
 # --- Helper: extract multilang text ---
@@ -50,6 +64,11 @@ def get_ml_text(node):
     if text:
         return text
     return ""
+
+
+def inner_text(node):
+    """XmlNode.InnerText: concatenated text of the node and its descendants."""
+    return "".join(node.itertext())
 
 
 # --- Helper: format type compactly ---
@@ -74,8 +93,11 @@ def format_type(type_node):
         raw = t.text or ""
         if raw == "xs:string":
             sq = type_node.find("v8:StringQualifiers/v8:Length", NSMAP)
+            al = type_node.find("v8:StringQualifiers/v8:AllowedLength", NSMAP)
             length = int(sq.text) if sq is not None and sq.text else 0
-            if length > 0:
+            if al is not None and al.text == "Fixed":
+                parts.append(f"string({length},fixed)")
+            elif length > 0:
                 parts.append(f"string({length})")
             else:
                 parts.append("string")
@@ -84,11 +106,17 @@ def format_type(type_node):
             if nq is not None:
                 d = nq.find("v8:Digits", NSMAP)
                 f = nq.find("v8:FractionDigits", NSMAP)
+                s = nq.find("v8:AllowedSign", NSMAP)
                 digits = d.text if d is not None and d.text else "0"
                 frac = f.text if f is not None and f.text else "0"
-                parts.append(f"decimal({digits},{frac})")
+                # AllowedSign=Nonnegative is spelled in the summary; without qualifiers the
+                # platform reads the number as 0,0 (bare decimal would mean 10,0).
+                if s is not None and s.text == "Nonnegative":
+                    parts.append(f"decimal({digits},{frac},nonneg)")
+                else:
+                    parts.append(f"decimal({digits},{frac})")
             else:
-                parts.append("decimal")
+                parts.append("decimal(0,0)")
         elif raw == "xs:boolean":
             parts.append("boolean")
         elif raw == "xs:dateTime":
@@ -158,9 +186,128 @@ def test_title_differs(node, name):
     return title_text
 
 
+# --- Module handlers (-Handlers): BSL scanner and module outline ---
+
+def read_module_text(path):
+    """UTF-8 module text; None when the bytes are not valid UTF-8 (names cannot be found)."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+        return data.decode("utf-8-sig", errors="strict")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def bsl_scan(text):
+    """BSL scanner: string literals and // comments are separated from code; line numbers kept."""
+    lines = text.replace("\r", "").split("\n")
+    code, mask, lits = [], [], []
+    in_str = False
+    cur = ""
+    cur_line = 0
+    cur_prefix = ""
+    cur_col = -1
+    for i, line in enumerate(lines):
+        if not in_str and '"' not in line:
+            k = line.find("//")
+            code.append(line[:k] if k >= 0 else line)
+            mask.append(line[:k] + " " * (len(line) - k) if k >= 0 else line)
+            continue
+        sb, mk = line[:], list(line)
+        j = 0
+        if in_str:
+            # continuation of a multi-line literal: spaces, then '|'
+            while j < len(line) and line[j] in (" ", "\t"):
+                j += 1
+            # a '//...' line between literal lines is a comment; the literal continues
+            if j + 1 < len(line) and line[j] == "/" and line[j + 1] == "/":
+                code.append("")
+                mask.append(" " * len(line))
+                continue
+            if j < len(line) and line[j] == "|":
+                mk[j] = " "
+                j += 1
+            cur += "\n"
+            cur_col = -1
+        while j < len(line):
+            c = line[j]
+            if in_str:
+                if c == '"':
+                    if j + 1 < len(line) and line[j + 1] == '"':
+                        cur += '"'
+                        mk[j] = mk[j + 1] = " "
+                        j += 2
+                        continue
+                    in_str = False
+                    lits.append({"line": cur_line, "text": cur, "prefix": cur_prefix, "col": cur_col})
+                    sb += '""'
+                    j += 1
+                    continue
+                cur += c
+                mk[j] = " "
+                j += 1
+                continue
+            if c == "/" and j + 1 < len(line) and line[j + 1] == "/":
+                for q in range(j, len(mk)):
+                    mk[q] = " "
+                break
+            if c == '"':
+                in_str = True
+                cur = ""
+                cur_line = i + 1
+                cur_prefix = sb
+                cur_col = j + 1
+                j += 1
+                continue
+            sb += c
+            j += 1
+        code.append(sb)
+        mask.append("".join(mk))
+    return {"Lines": lines, "Code": code, "Mask": mask, "Literals": lits}
+
+
+def module_outline(lines):
+    """Procedures/functions (name, first and last line; first includes annotations) — lines are 1-based."""
+    procs = []
+    cur = None
+    for i, line in enumerate(lines):
+        if cur is not None:
+            # the end is at line start or after ';' (`Возврат Х;КонецФункции`)
+            if PROC_END_RE.search(line):
+                cur["end"] = i + 1
+                procs.append(cur)
+                cur = None
+            continue
+        m = DECL_RE.match(line)
+        if m:
+            s = i
+            while s > 0 and re.match(r'^\s*&', lines[s - 1]):
+                s -= 1
+            cur = {"name": m.group(1), "start": s + 1, "end": i + 1}
+    return {"procs": procs}
+
+
+def handler_suffix(handler, call_type, event_name, module_procs, is_extension):
+    """Where the handler procedure is: " (lines a-b)", " (not in module)" or "".
+
+    Empty without -Handlers, without a module, for an extension form binding without
+    callType (the procedure lives in the base form's module) and for a GUID event
+    name without a procedure (the platform does not call such a handler)."""
+    if module_procs is None or not handler:
+        return ""
+    if is_extension and not call_type:
+        return ""
+    proc = module_procs.get(handler.strip().lower())
+    if proc:
+        return f" (lines {proc['start']}-{proc['end']})"
+    if GUID_RE.match(event_name or ""):
+        return ""
+    return " (not in module)"
+
+
 # --- Helper: get events as compact string ---
 
-def get_events_str(node):
+def get_events_str(node, handlers, module_procs, is_extension):
     events_node = node.find("d:Events", NSMAP)
     if events_node is None:
         return ""
@@ -168,10 +315,10 @@ def get_events_str(node):
     for e in events_node.findall("d:Event", NSMAP):
         e_name = e.get("name", "")
         ct = e.get("callType", "")
-        if ct:
-            evts.append(f"{e_name}[{ct}]")
-        else:
-            evts.append(e_name)
+        label = f"{e_name}[{ct}]" if ct else e_name
+        if handlers:
+            label += f": {inner_text(e).strip()}{handler_suffix(inner_text(e), ct, e_name, module_procs, is_extension)}"
+        evts.append(label)
     if len(evts) == 0:
         return ""
     return " {" + ", ".join(evts) + "}"
@@ -245,51 +392,71 @@ def get_element_tag(node):
         return "[Popup]"
     elif local_name == "ButtonGroup":
         return "[BtnGroup]"
+    elif local_name == "ColumnGroup":
+        return "[ColGroup]"
+    elif local_name == "AutoCommandBar":
+        return "[CmdBar]"
+    elif local_name == "ContextMenu":
+        return "[ContextMenu]"
     else:
         return f"[{local_name}]"
 
 
-# --- Count significant children (for Page summary) ---
+# --- Significant children and own panels ---
 
-def count_significant_children(child_items_node):
+def get_significant_children(child_items_node):
+    out = []
     if child_items_node is None:
-        return 0
-    count = 0
+        return out
     for child in child_items_node:
         if not isinstance(child.tag, str):
             continue
         ln = etree.QName(child.tag).localname
         if ln in SKIP_ELEMENTS:
             continue
-        count += 1
-    return count
+        out.append(child)
+    return out
+
+
+def count_significant_children(child_items_node):
+    return len(get_significant_children(child_items_node))
+
+
+def get_own_panels(node):
+    """Command bar and context menu of an element — only when they carry their own content:
+    buttons, a submenu or disabled autofill. Standard empty ones do not add noise."""
+    out = []
+    for c in node:
+        if not isinstance(c.tag, str):
+            continue
+        ln = etree.QName(c.tag).localname
+        if ln not in ("ContextMenu", "AutoCommandBar"):
+            continue
+        ci = c.find("d:ChildItems", NSMAP)
+        af = c.find("d:Autofill", NSMAP)
+        if count_significant_children(ci) > 0 or (af is not None and af.text == "false"):
+            out.append(c)
+    return out
 
 
 # --- Build element tree recursively ---
 
-def build_tree(child_items_node, prefix, tree_lines, expand="", state=None):
-    if child_items_node is None:
-        return
-
-    # Collect significant children
-    children = []
-    for child in child_items_node:
-        if not isinstance(child.tag, str):
-            continue
-        ln = etree.QName(child.tag).localname
-        if ln in SKIP_ELEMENTS:
-            continue
-        children.append(child)
-
+def build_tree_nodes(children, prefix, tree_lines, expand, state, handlers, module_procs, is_extension):
     for i, child in enumerate(children):
         last = (i == len(children) - 1)
-        connector = "\u2514\u2500" if last else "\u251C\u2500"
+        connector = "\u2514\u2500" if last else "\u251c\u2500"
         continuation = "  " if last else "\u2502 "
 
         tag = get_element_tag(child)
         name = child.get("name", "")
         flags = get_flags(child)
-        events = get_events_str(child)
+        events = get_events_str(child, handlers, module_procs, is_extension)
+
+        local_name = etree.QName(child.tag).localname
+        if local_name in ("AutoCommandBar", "ContextMenu"):
+            af = child.find("d:Autofill", NSMAP)
+            if af is not None and af.text == "false":
+                flags += " [autofill:false]"
 
         # DataPath or CommandName
         binding = ""
@@ -300,15 +467,19 @@ def build_tree(child_items_node, prefix, tree_lines, expand="", state=None):
             cn = child.find("d:CommandName", NSMAP)
             if cn is not None and cn.text:
                 cn_val = cn.text
-                m = re.match(r'^Form\.StandardCommand\.(.+)$', cn_val)
+                m = re.match(r'^Form\.StandardCommand\.(.+)$', cn_val, re.I)
                 if m:
                     binding = f" -> {m.group(1)} [std]"
                 else:
-                    m = re.match(r'^Form\.Command\.(.+)$', cn_val)
+                    m = re.match(r'^Form\.Item\.(.+)\.StandardCommand\.(.+)$', cn_val, re.I)
                     if m:
-                        binding = f" -> {m.group(1)} [cmd]"
+                        binding = f" -> {m.group(1)}.{m.group(2)} [std]"
                     else:
-                        binding = f" -> {cn_val}"
+                        m = re.match(r'^Form\.Command\.(.+)$', cn_val, re.I)
+                        if m:
+                            binding = f" -> {m.group(1)} [cmd]"
+                        else:
+                            binding = f" -> {cn_val}"
 
         # Title differs?
         title_str = ""
@@ -316,27 +487,47 @@ def build_tree(child_items_node, prefix, tree_lines, expand="", state=None):
         if diff_title:
             title_str = f" [title:{diff_title}]"
 
-        line = f"{prefix}{connector} {tag} {name}{binding}{flags}{title_str}{events}"
+        panels = get_own_panels(child)
+        # A table command bar with a non-standard name — the name goes into the table line
+        # (it is needed to edit the form).
+        panel_str = ""
+        if local_name == "Table":
+            acb = child.find("d:AutoCommandBar", NSMAP)
+            own_acb = any(etree.QName(p.tag).localname == "AutoCommandBar" for p in panels)
+            if acb is not None and acb.get("name") != f"{name}КоманднаяПанель" and not own_acb:
+                panel_str = f" [cmdBar:{acb.get('name')}]"
+
+        line = f"{prefix}{connector} {tag} {name}{binding}{flags}{title_str}{panel_str}{events}"
         tree_lines.append(line)
 
-        # Recurse into containers (but not Page -- show summary unless expanded)
-        local_name = etree.QName(child.tag).localname
+        # Recurse into containers (but not Page — show summary unless expanded)
         if local_name == "Page":
             ci = child.find("d:ChildItems", NSMAP)
             page_name = child.get("name", "")
             page_title = test_title_differs(child, page_name)
             should_expand = (expand == "*") or (expand == page_name) or (page_title and expand == page_title)
             if should_expand and ci is not None:
-                build_tree(ci, prefix + continuation, tree_lines, expand, state)
+                build_tree_nodes(get_significant_children(ci), prefix + continuation, tree_lines, expand, state,
+                                 handlers, module_procs, is_extension)
             else:
                 cnt = count_significant_children(ci)
-                tree_lines[-1] = tree_lines[-1] + f" ({cnt} items)"
+                # with -Handlers — how many bindings a collapsed page hides
+                hc = 0
+                if handlers and ci is not None:
+                    hc = len(ci.findall(".//d:Event", NSMAP))
+                hc_str = f", {hc} handlers" if hc > 0 else ""
+                idx = len(tree_lines) - 1
+                tree_lines[idx] = tree_lines[idx] + f" ({cnt} items{hc_str})"
                 if state is not None:
                     state["has_collapsed"] = True
-        elif local_name in ("UsualGroup", "Pages", "Table", "CommandBar", "ButtonGroup", "Popup"):
-            ci = child.find("d:ChildItems", NSMAP)
-            if ci is not None:
-                build_tree(ci, prefix + continuation, tree_lines, expand, state)
+        else:
+            sub = list(panels)
+            if local_name in ("UsualGroup", "Pages", "Table", "CommandBar", "ButtonGroup", "Popup",
+                              "ColumnGroup", "AutoCommandBar", "ContextMenu"):
+                sub += get_significant_children(child.find("d:ChildItems", NSMAP))
+            if len(sub) > 0:
+                build_tree_nodes(sub, prefix + continuation, tree_lines, expand, state,
+                                 handlers, module_procs, is_extension)
 
 
 # --- Support status (Ext/ParentConfigurations.bin) ---
@@ -356,12 +547,14 @@ def main():
     parser.add_argument("-Limit", type=int, default=150, help="Max lines to show")
     parser.add_argument("-Offset", type=int, default=0, help="Line offset for pagination")
     parser.add_argument("-Expand", default="", help="Expand collapsed section by name, or * for all")
+    parser.add_argument("-Handlers", action="store_true", help="Show handler names with line ranges")
     args = parser.parse_args()
 
     form_path = args.FormPath
     limit = args.Limit
     offset = args.Offset
     expand = args.Expand
+    handlers = args.Handlers
 
     # --- Resolve FormPath ---
     if not os.path.isabs(form_path):
@@ -389,13 +582,31 @@ def main():
         sys.exit(1)
 
     # --- Load XML ---
-    parser_xml = etree.XMLParser(remove_blank_text=False)
-    tree = etree.parse(form_path, parser_xml)
+    try:
+        tree = etree.parse(form_path, etree.XMLParser(remove_blank_text=False))
+    except Exception as e:
+        print(f"XML parse error: {e}", file=sys.stderr)
+        sys.exit(1)
     root = tree.getroot()
 
     # --- Detect extension (BaseForm) ---
     base_form_node = root.find("d:BaseForm", NSMAP)
     is_extension = base_form_node is not None
+
+    # --- Module handlers (only with -Handlers) ---
+    module_path = os.path.join(os.path.dirname(os.path.abspath(form_path)), "Form", "Module.bsl")
+    module_procs = None
+    module_not_utf8 = False
+    if handlers and os.path.isfile(module_path):
+        module_text = read_module_text(module_path)
+        module_not_utf8 = module_text is None
+        if module_text is not None:
+            bsl = bsl_scan(module_text)
+            # @{} is case-insensitive — as BSL names are.
+            module_procs = {}
+            for p in module_outline(bsl["Code"])["procs"]:
+                if p["name"].lower() not in module_procs:
+                    module_procs[p["name"].lower()] = p
 
     # --- Determine form name and object from path ---
     resolved_path = os.path.abspath(form_path)
@@ -452,6 +663,9 @@ def main():
     header += " ==="
     lines.append(header)
     lines.append(f"Поддержка: {get_support_status_for_path(form_path)}")
+    if handlers:
+        where = module_path if os.path.isfile(module_path) else "none"
+        lines.append(f"Module: {where}" + (" (not UTF-8 — line ranges unavailable)" if module_not_utf8 else ""))
 
     # --- Form properties (Title excluded -- shown in header) ---
     prop_names = [
@@ -490,10 +704,10 @@ def main():
         lines.append("Events:")
         for e in form_events.findall("d:Event", NSMAP):
             e_name = e.get("name", "")
-            e_handler = e.text or ""
+            e_handler = (e.text or "").strip()
             ct = e.get("callType", "")
             ct_str = f"[{ct}]" if ct else ""
-            lines.append(f"  {e_name}{ct_str} -> {e_handler}")
+            lines.append(f"  {e_name}{ct_str} -> {e_handler}{handler_suffix(e_handler, ct, e_name, module_procs, is_extension)}")
 
     # --- Main AutoCommandBar (form's id=-1 panel) ---
     def format_main_acb(acb_node):
@@ -505,6 +719,7 @@ def main():
         flags = ["autofill" if autofill else "no-autofill"]
         if halign_node is not None and halign_node.text:
             flags.append(f"align={halign_node.text}")
+        acb_name = acb_node.get("name", "")
         ci_node = acb_node.find("d:ChildItems", NSMAP)
         buttons = []
         if ci_node is not None:
@@ -525,8 +740,8 @@ def main():
                 else:
                     buttons.append(f"  {tag} {b_name}{loc_str}")
         if not buttons and autofill and halign_node is None:
-            return ["AutoCommandBar [autofill]"]
-        return [f"AutoCommandBar [{', '.join(flags)}]"] + buttons
+            return [f"AutoCommandBar {acb_name} [autofill]"]
+        return [f"AutoCommandBar {acb_name} [{', '.join(flags)}]"] + buttons
 
     cb_loc_node = root.find("d:CommandBarLocation", NSMAP)
     cb_loc = cb_loc_node.text if cb_loc_node is not None and cb_loc_node.text else "Auto"
@@ -546,7 +761,8 @@ def main():
         lines.append("")
         lines.append("Elements:")
         tree_lines = []
-        build_tree(child_items, "  ", tree_lines, expand, tree_state)
+        build_tree_nodes(get_significant_children(child_items), "  ", tree_lines, expand, tree_state,
+                         handlers, module_procs, is_extension)
         lines.extend(tree_lines)
 
     if acb_lines and cb_loc == "Bottom":
@@ -642,12 +858,12 @@ def main():
                 for a in actions:
                     ct = a.get("callType", "")
                     ct_str = f"[{ct}]" if ct else ""
-                    act_parts.append(f"{a.text or ''}{ct_str}")
+                    act_parts.append(f"{a.text or ''}{ct_str}{handler_suffix(a.text or '', ct, 'Action', module_procs, is_extension)}")
                 action_str = " -> " + ", ".join(act_parts)
             elif len(actions) == 1:
                 ct = actions[0].get("callType", "")
                 ct_str = f"[{ct}]" if ct else ""
-                action_str = f" -> {actions[0].text or ''}{ct_str}"
+                action_str = f" -> {actions[0].text or ''}{ct_str}{handler_suffix(actions[0].text or '', ct, 'Action', module_procs, is_extension)}"
             else:
                 action_str = ""
 
@@ -664,11 +880,18 @@ def main():
         bf_str = f"present (version {bf_version})" if bf_version else "present"
         lines.append("")
         lines.append(f"BaseForm: {bf_str}")
+        # The tree above is the form with the extension applied; what the extension changed is a diff
+        lines.append("Hint: the extension's own changes to this form (vs BaseForm) — /cfe-diff <extension> -Name <Type.Name>")
 
-    # --- Expand hint ---
+    # --- Hints ---
+    hints = []
     if tree_state["has_collapsed"]:
+        hints.append("Hint: use -Expand <name> to expand a collapsed section, -Expand * for all")
+    if not handlers and root.xpath(".//d:Events/d:Event | d:Commands/d:Command/d:Action", namespaces=NSMAP):
+        hints.append("Hint: use -Handlers to show handler names with their line ranges in Form/Module.bsl")
+    if hints:
         lines.append("")
-        lines.append("Hint: use -Expand <name> to expand a collapsed section, -Expand * for all")
+        lines.extend(hints)
 
     # --- Truncation protection ---
     total_lines = len(lines)
@@ -686,6 +909,9 @@ def main():
         remaining = total_lines - offset - limit
         print("")
         print(f"[TRUNCATED] Shown {limit} of {total_lines} lines. Use -Offset {offset + limit} to continue.")
+        # Hints stand at the end of the output — repeat them here after truncation
+        for h in hints:
+            print(h)
     else:
         for l in lines:
             print(l)

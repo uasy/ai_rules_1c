@@ -14,17 +14,27 @@ review.md            VERDICT            reviewer with a fresh context, read-only
 tests + test-plan.md 🔴                  openspec-tester
         │
         ▼
-tasks.md done, tests 🟢                  openspec-implementer
+tasks implemented, tests 🟢, evidence    openspec-implementer
         │
         ▼
 verify.md            DECISION           openspec-tester
         │ PASS / PASS_WITH_WARNINGS
+        ▼
+tasks.md [x] + DoD reconciliation        orchestrator (the parent)
+        │
         ▼
 audit, commit, archive                  orchestrator; the decision is the user's
 ```
 
 A defect found by the tester goes back to the implementer (resume the same session with the
 reproduction); rounds are bounded — three, then the user decides.
+
+**`tasks.md` belongs to the orchestrator.** The implementer reports per-task evidence (changed
+files, the check and its result); the tester's `test-plan.md` statuses are the test ledger, never a
+second task tracker. The orchestrator ticks a task only after re-running the decisive check and
+reconciling the DoD (`sdd-apply.md → Apply until DoD is satisfied`). A requirement that the
+implementation or the tests contradict is reported, not edited: the planning artifacts change only
+through `/opsx:update`, which the user authorizes.
 
 ## `review.md` — before tests and implementation
 
@@ -97,4 +107,3 @@ What belongs to the agent lifecycle, and not to that convention:
 - Before handing back, the agent runs
   `python3 <skills>/openspec-agents/scripts/coverage-cross-check.py <capability>`: every scenario of
   the spec must be either claimed by a named test or written off in the README.
-

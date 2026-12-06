@@ -4,7 +4,7 @@ Inspects and/or diffs the composition (`Ext/Content.xml`) of a 1C exchange plan 
 
 ## Why this exists
 
-Neither `cfe-diff -Mode A` nor `reference-finder.py` reads exchange-plan content. `cfe-diff` classifies `ObjectBelonging` for attributes/tabular sections/forms — the exchange plan's `Content.xml` is a separate XML file (`Ext/Content.xml`) outside that model entirely. None of the project's MCP tools read it either (verified: no mention of `ExchangePlan`/`ПланОбмена` in any module of `1c-graph-metadata-mcp`, text or binary — it only sees exchange plans as generic `MetadataObject` nodes with no composition data). For any extension that touches RIB or another exchange plan, "which objects participate, and did the extension change that" was previously answerable only by opening the XML by hand.
+Neither `cfe-diff` nor `reference-finder.py` reads exchange-plan content. `cfe-diff` classifies `ObjectBelonging` for attributes/tabular sections/forms — the exchange plan's `Content.xml` is a separate XML file (`Ext/Content.xml`) outside that model entirely. None of the project's MCP tools read it either (verified: no mention of `ExchangePlan`/`ПланОбмена` in any module of `1c-graph-metadata-mcp`, text or binary — it only sees exchange plans as generic `MetadataObject` nodes with no composition data). For any extension that touches RIB or another exchange plan, "which objects participate, and did the extension change that" was previously answerable only by opening the XML by hand.
 
 ## Platform grounding (verified before writing this tool)
 
@@ -59,7 +59,7 @@ Supplying only one of `BasePath`/`ExtPath` runs Inspect-only for that tree. Supp
 
 - Does not parse `Templates/ПравилаРегистрации` at all — presence-only detection. For any `AutoRecord=Deny` item where you need to know *which nodes* actually receive it, read the template and the BSL it invokes directly.
 - The `.bsl` code-hit search is a literal, word-bounded string match on the plan name — it will miss registration wiring that references the plan through a variable or a parameter rather than a literal name, and it does not distinguish "this is the BSP dispatcher call" from "this is an unrelated query mentioning the plan".
-- Only reads `Ext/Content.xml` under `ExchangePlans/<Name>/` — does not read the plan's own attributes, tabular sections, or forms (use `cfe-diff -Mode A` / `get_object_dossier` for those).
+- Only reads `Ext/Content.xml` under `ExchangePlans/<Name>/` — does not read the plan's own attributes, tabular sections, or forms (use `cfe-diff` / `get_object_dossier` for those).
 
 ## Provenance
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# role-info v1.2 — Analyze 1C role rights
+# role-info v1.7 — Analyze 1C role rights
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 
 import argparse
@@ -17,12 +17,18 @@ sys.stderr.reconfigure(encoding="utf-8")
 
 # --- Argument parsing ---
 parser = argparse.ArgumentParser(description="Analyze 1C role rights", allow_abbrev=False)
-parser.add_argument("-RightsPath", "-Path", required=True, help="Path to Rights.xml")
+parser.add_argument("path", nargs="?", default=None, help="Path to Rights.xml (positional, as in the .ps1 canon)")
+parser.add_argument("-RightsPath", "-Path", dest="RightsPath", default=None, help="Path to Rights.xml")
 parser.add_argument("-ShowDenied", action="store_true", default=False, help="Show denied rights")
 parser.add_argument("-Limit", type=int, default=150, help="Max lines to show")
 parser.add_argument("-Offset", type=int, default=0, help="Lines to skip")
 parser.add_argument("-OutFile", default="", help="Write output to file")
 args = parser.parse_args()
+if args.path and args.RightsPath:
+    parser.error("укажите путь либо позиционно, либо через -RightsPath, но не оба сразу")
+if not args.path and not args.RightsPath:
+    parser.error("обязательный параметр -RightsPath (или позиционный путь) не задан")
+args.RightsPath = args.RightsPath or args.path
 
 # --- Output helper (collect all, paginate at the end) ---
 lines_buf = []

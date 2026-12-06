@@ -1,10 +1,22 @@
-# skd-validate v1.2 — Validate 1C DCS structure (Python port)
+# skd-validate v1.9 — Validate 1C DCS structure (Python port)
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 import argparse
+import json
 import os
+import re
+import shutil
 import sys
+import tempfile
 
 from lxml import etree
+
+_COMMON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common")
+if _COMMON_DIR not in sys.path:
+    sys.path.insert(0, _COMMON_DIR)
+try:
+    import dev_env as _dev_env
+except Exception:  # noqa: BLE001 - an installed tree may predate the helper
+    _dev_env = None
 
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
@@ -57,6 +69,9 @@ warnings = 0
 ok_count = 0
 stopped = False
 output_lines = []
+# A check that did not run is named in the summary: without it "Validation OK"
+# reads as "everything was checked".
+xsd_note = None
 
 
 def out_line(msg):
@@ -86,11 +101,14 @@ def report_warn(msg):
 
 def finalize():
     checks = ok_count + errors + warnings
+    note = f"; {xsd_note}" if xsd_note else ""
     if errors == 0 and warnings == 0 and not detailed:
-        result = f"=== Validation OK: {file_name} ({checks} checks) ==="
+        result = f"=== Validation OK: {file_name} ({checks} checks{note}) ==="
     else:
         out_line("")
-        out_line(f"=== Result: {errors} errors, {warnings} warnings ({checks} checks) ===")
+        if stopped and errors >= max_errors:
+            out_line(f"Stopped after {max_errors} errors. Fix and re-run.")
+        out_line(f"=== Result: {errors} errors, {warnings} warnings ({checks} checks{note}) ===")
         result = "\n".join(output_lines)
     print(result)
     if out_file:
@@ -165,10 +183,16 @@ def inner_text(node):
 
 # ── 3. Root element checks ───────────────────────────────────
 
-if local_name(root) != "DataCompositionSchema":
-    report_error(f"Root element is '{local_name(root)}', expected 'DataCompositionSchema'")
-else:
+# Case is significant: -ne in PowerShell does not distinguish it, and a lowercase
+# root was silently skipped. The lowercase name (dataCompositionSchema, from the
+# XSD, written by the XDTO serializer) does load, but the Designer always writes
+# DataCompositionSchema - so this is a warning, not an error.
+if local_name(root) == "DataCompositionSchema":
     report_ok("Root element: DataCompositionSchema")
+elif local_name(root).lower() == "datacompositionschema":
+    report_warn(f"Root element is '{local_name(root)}' — the platform loads it, but the Designer writes 'DataCompositionSchema'")
+else:
+    report_error(f"Root element is '{local_name(root)}', expected 'DataCompositionSchema'")
 
 expected_ns = "http://v8.1c.ru/8.1/data-composition-system/schema"
 root_ns = etree.QName(root.tag).namespace or ""
@@ -855,6 +879,10 @@ for vn in value_nodes:
             v_ok = False
         elif not _re_vt.match(r'^[A-Za-zА-Яа-яЁё]+\.[A-Za-zА-Яа-яЁё0-9_]+', stripped):
             report_warn(f"<value xsi:type=\"dcscor:DesignTimeValue\">{text}</value> — doesn't look like a typical ref path")
+    elif xsi_type == 'xs:boolean' and text.strip() not in ('true', 'false', '1', '0'):
+        # The platform forgives True/False; reading by schema (XDTO) does not
+        report_error(f"<value xsi:type=\"xs:boolean\">{text}</value> — boolean must be true or false (lowercase)")
+        v_ok = False
 
 if v_checked > 0 and v_ok:
     report_ok(f"{v_checked} <value> element(s) with xsi:type: content OK")
@@ -862,6 +890,549 @@ if v_checked > 0 and v_ok:
 if stopped:
     finalize()
     sys.exit(1)
+
+# ── 18. XSD (schemas of the platform, /v8-xsd-fetch) ─────────
+# Order of elements, types and values come from the platform XSD when the project
+# has them. No schemas - no check. The XDTO schemas match the Designer dump only
+# in DCS, and even there except a few places the platform writes differently -
+# they are filtered below (test_xsd_platform_noise).
+
+DCS_NS = expected_ns
+XS_NS = "http://www.w3.org/2001/XMLSchema"
+XSD_DIR_RE = re.compile(r'^\d+\.\d+$')
+
+
+def find_v8_project(start_dir):
+    directory = start_dir
+    for _ in range(20):
+        if not directory:
+            break
+        candidate = os.path.join(directory, ".v8-project.json")
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return None
+
+
+def get_root_version(xml_path):
+    """The format version stamp is the version attribute of the ROOT element."""
+    if not os.path.isfile(xml_path):
+        return None
+    try:
+        with open(xml_path, "rb") as handle:
+            head = handle.read(4096)
+    except OSError:
+        return None
+    text = head.decode("utf-8", "replace")
+    tag = re.search(r'<[A-Za-z_][\w.:-]*(\s[^>]*)?/?>', text)
+    if not tag:
+        return None
+    version = re.search(r'(?:^|\s)version="([^"]*)"', tag.group(1) or "")
+    return version.group(1) if version else None
+
+
+def test_external_object_root(xml_path):
+    """Root of a standalone external data processor / report."""
+    if not os.path.exists(xml_path):
+        return False
+    try:
+        doc = etree.parse(xml_path)
+        root_el = doc.getroot()
+        if root_el is None:
+            return False
+        first = next((child for child in root_el if isinstance(child.tag, str)), None)
+        return first is not None and etree.QName(first).localname in (
+            "ExternalDataProcessor", "ExternalReport")
+    except Exception:  # noqa: BLE001 - unreadable anchor is "no anchor"
+        return False
+
+
+def find_dump_anchor(start_dir):
+    """Dump anchor containing the file: a standalone EPF/ERF root or Configuration.xml."""
+    directory = start_dir
+    for _ in range(15):
+        if not directory:
+            break
+        if test_external_object_root(directory + ".xml"):
+            return directory + ".xml"
+        configuration = os.path.join(directory, "Configuration.xml")
+        if os.path.exists(configuration):
+            return configuration
+        parent = os.path.dirname(directory)
+        if not parent or parent == directory:
+            break
+        directory = parent
+    return None
+
+
+def get_format_rank(version):
+    match = re.match(r'^(\d+)\.(\d+)$', version or "")
+    if not match:
+        return 0
+    return int(match.group(1)) * 100 + int(match.group(2))
+
+
+def get_xsd_target_ns(path):
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(4096)
+    except OSError:
+        return None
+    match = re.search(r'targetNamespace="([^"]*)"', head.decode("utf-8", "replace"))
+    return match.group(1) if match else None
+
+
+def test_xsd_version_dir(directory):
+    """A version directory is usable only if it holds a DCS schema (2.10-2.11 have none)."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return False
+    for name in names:
+        if name.lower().endswith(".xsd") and get_xsd_target_ns(os.path.join(directory, name)) == DCS_NS:
+            return True
+    return False
+
+
+def get_xsd_root_candidate(template_dir):
+    # Local: the schema directory is .dev.env V8_XSD_PATH first (a relative path
+    # is resolved from the .dev.env directory); without the key - xsdPath from
+    # .v8-project.json, as upstream (from the template, then from cwd); otherwise
+    # .v8-xsd next to .dev.env, then next to .v8-project.json.
+    env_dir = None
+    if _dev_env is not None:
+        env_file = _dev_env.find_dev_env_file()
+        if env_file:
+            env_dir = os.path.dirname(os.path.abspath(env_file))
+            value = _dev_env.get_value("V8_XSD_PATH")
+            if value:
+                path = value if os.path.isabs(value) else os.path.join(env_dir, value)
+                return os.path.abspath(path)
+    project = find_v8_project(template_dir)
+    if not project:
+        project = find_v8_project(os.getcwd())
+    project_dir = os.path.dirname(project) if project else None
+    if project:
+        try:
+            with open(project, "r", encoding="utf-8-sig") as handle:
+                config = json.load(handle)
+            if config.get("xsdPath"):
+                relative = str(config["xsdPath"])
+                path = relative if os.path.isabs(relative) else os.path.join(project_dir, relative)
+                return os.path.abspath(path)
+        except Exception:  # noqa: BLE001 - malformed config falls through, as upstream
+            pass
+    if env_dir:
+        return os.path.join(env_dir, ".v8-xsd")
+    if project_dir:
+        return os.path.join(project_dir, ".v8-xsd")
+    return None
+
+
+def resolve_xsd_root(template_dir):
+    candidate = get_xsd_root_candidate(template_dir)
+    if candidate and os.path.isdir(candidate):
+        return candidate
+    return None
+
+
+def test_xsd_platform_noise(elem, parent, xsi_ns, xsi_local):
+    """Places the platform writes differently from what the XSD describes.
+
+    The rule is by place (element, parent, xsi:type), not by text: text depends on
+    the engine and the language.
+    """
+    if parent in ("groupTemplate", "groupHeaderTemplate") and elem in ("templateType", "groupName"):
+        return True
+    if parent == "right" and elem == "lastId":
+        return True
+    if parent == "nestedSchema" and elem == "schema":
+        return True
+    if xsi_ns == "http://v8.1c.ru/8.2/data/chart":
+        return True
+    # An empty layout-parameter expression is not written by the platform, the schema requires it
+    if elem == "parameter" and xsi_local == "ExpressionAreaTemplateParameter":
+        return True
+    return False
+
+
+def get_xsd_model(directory):
+    model = {"types": {}, "elems": {}, "orders": {}}
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return model
+    for name in names:
+        if not name.lower().endswith(".xsd"):
+            continue
+        try:
+            doc = etree.parse(os.path.join(directory, name))
+        except Exception:  # noqa: BLE001 - a broken schema was reported by the compile step
+            continue
+        root_el = doc.getroot()
+        tns = root_el.get("targetNamespace") or ""
+        for node in root_el:
+            if not isinstance(node.tag, str):
+                continue
+            qn = etree.QName(node)
+            if qn.namespace != XS_NS:
+                continue
+            name_attr = node.get("name")
+            if not name_attr:
+                continue
+            key = f"{tns}|{name_attr}"
+            if qn.localname == "complexType" and key not in model["types"]:
+                model["types"][key] = node
+            elif qn.localname == "element" and key not in model["elems"]:
+                model["elems"][key] = node
+    return model
+
+
+def resolve_xsd_qname(node, qname):
+    if not qname:
+        return None
+    parts = qname.split(":")
+    prefix = parts[0] if len(parts) > 1 else ""
+    return f"{node.nsmap.get(prefix)}|{parts[-1]}"
+
+
+def add_xsd_sequence(model, sequence, items):
+    for child in sequence:
+        if not isinstance(child.tag, str):
+            continue
+        local = etree.QName(child).localname
+        if local == "element":
+            ref = child.get("ref")
+            if ref:
+                ref_key = resolve_xsd_qname(child, ref)
+                global_elem = model["elems"].get(ref_key)
+                name = ref_key.split("|")[-1]
+                type_key = (resolve_xsd_qname(global_elem, global_elem.get("type"))
+                            if global_elem is not None and global_elem.get("type") else None)
+            else:
+                name = child.get("name")
+                type_key = resolve_xsd_qname(child, child.get("type")) if child.get("type") else None
+            max_occurs = child.get("maxOccurs")
+            items.append({"name": name, "type": type_key,
+                          "maxOne": (not max_occurs or max_occurs == "1")})
+        elif local == "sequence":
+            if not add_xsd_sequence(model, child, items):
+                return False
+        elif local == "annotation":
+            continue
+        else:
+            return False
+    return True
+
+
+def get_xsd_child_order(model, type_key):
+    """Children of a type in order: [{name, type, maxOne}]. None when undefined."""
+    if not type_key:
+        return None
+    if type_key in model["orders"]:
+        return model["orders"][type_key]
+    model["orders"][type_key] = None  # cycle protection
+    complex_type = model["types"].get(type_key)
+    if complex_type is None:
+        return None
+    items = []
+    holder = complex_type
+    for child in complex_type:
+        if not isinstance(child.tag, str):
+            continue
+        local = etree.QName(child).localname
+        if local == "simpleContent":
+            model["orders"][type_key] = items
+            return items
+        if local == "complexContent":
+            extension = next((node for node in child
+                              if isinstance(node.tag, str) and etree.QName(node).localname == "extension"), None)
+            if extension is None:
+                return None
+            base_key = resolve_xsd_qname(extension, extension.get("base"))
+            base = get_xsd_child_order(model, base_key)
+            # Base known but its order undefined - undefined here too
+            if base is None and base_key in model["types"]:
+                return None
+            if base:
+                items.extend(base)
+            holder = extension
+    for child in holder:
+        if not isinstance(child.tag, str):
+            continue
+        local = etree.QName(child).localname
+        if local == "sequence":
+            if not add_xsd_sequence(model, child, items):
+                return None
+        elif local in ("choice", "all", "group", "any"):
+            return None
+    model["orders"][type_key] = items
+    return items
+
+
+def resolve_xsd_parent_type(model, ancestors):
+    if not ancestors:
+        return None
+    root_entry = ancestors[0]
+    root_key = f"{root_entry['ns']}|{root_entry['name']}"
+    if root_entry.get("xsiKey"):
+        type_key = root_entry["xsiKey"]
+    elif root_key in model["elems"] and model["elems"][root_key].get("type"):
+        type_key = resolve_xsd_qname(model["elems"][root_key], model["elems"][root_key].get("type"))
+    elif root_key in model["types"]:
+        type_key = root_key
+    else:
+        return None
+    for entry in ancestors[1:]:
+        if entry.get("xsiKey"):
+            type_key = entry["xsiKey"]
+            continue
+        order = get_xsd_child_order(model, type_key)
+        if order is None:
+            return None
+        hit = next((item for item in order if item["name"] == entry["name"]), None)
+        if hit is None or not hit["type"]:
+            return None
+        type_key = hit["type"]
+    return type_key
+
+
+def get_xsd_order_hint(model, ancestors, name, preceding):
+    """Hint for an order violation: "X stands too late", not "add A"."""
+    parent_type = resolve_xsd_parent_type(model, ancestors)
+    order = get_xsd_child_order(model, parent_type)
+    if order is None:
+        return None
+    names = [item["name"] for item in order]
+    index = names.index(name) if name in names else -1
+    if index < 0:
+        return f"not allowed in <{ancestors[-1]['name']}>"
+    if order[index]["maxOne"] and name in preceding:
+        return f"duplicate — only one <{name}> allowed"
+    for sibling in preceding:
+        sibling_index = names.index(sibling) if sibling in names else -1
+        if sibling_index > index:
+            return f"must come before <{sibling}>"
+    return None
+
+
+def compress_xsd_message(message):
+    message = re.sub(r'[\r\n]+', ' ', message)
+    message = re.sub(r'\s(в пространстве имен|in namespace)\s"[^"]*"', '', message)
+    message = re.sub(r"\s(в пространстве имен|in namespace)\s'[^']*'", '', message)
+    message = re.sub(r'\{[^}]*\}', '', message)
+    message = re.sub(r'(["\'])https?://[^"\']*:', r'\1', message)
+    return message.strip()
+
+
+def _compile_xsd(use_dir):
+    """Compile the DCS schema of use_dir, resolving imports by namespace.
+
+    Returns (schema, temporary_directory) or (None, None); a schema-set compile
+    failure is a warning, never a crash. The platform schemas import by namespace
+    without schemaLocation, so imports are patched in a temporary copy - the
+    caller's XSD files stay untouched.
+    """
+    try:
+        names = [name for name in os.listdir(use_dir) if name.lower().endswith(".xsd")]
+    except OSError as exc:
+        report_warn(f"XSD: schemas in '{use_dir}' do not compile — not checked: {exc}")
+        return None, None
+    temp_dir = tempfile.mkdtemp(prefix="skd-xsd-")
+    try:
+        ns_to_file = {}
+        for name in names:
+            source = os.path.join(use_dir, name)
+            try:
+                doc = etree.parse(source)
+            except Exception as exc:  # noqa: BLE001 - a truncated .xsd is a warning
+                report_warn(f"XSD: schemas in '{use_dir}' do not compile — not checked: {exc}")
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                return None, None
+            tns = doc.getroot().get("targetNamespace")
+            if tns and tns not in ns_to_file:
+                ns_to_file[tns] = name
+            shutil.copyfile(source, os.path.join(temp_dir, name))
+        dcs_path = None
+        for name in names:
+            path = os.path.join(temp_dir, name)
+            doc = etree.parse(path)
+            changed = False
+            for import_node in doc.getroot().iter(f"{{{XS_NS}}}import"):
+                if not import_node.get("schemaLocation"):
+                    location = ns_to_file.get(import_node.get("namespace"))
+                    if location:
+                        import_node.set("schemaLocation", location)
+                        changed = True
+            if changed:
+                doc.write(path, xml_declaration=True, encoding="UTF-8")
+            if doc.getroot().get("targetNamespace") == DCS_NS:
+                dcs_path = path
+        if not dcs_path:
+            report_warn(f"XSD: no DCS schema in '{use_dir}' — not checked")
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return None, None
+        dcs_doc = etree.parse(dcs_path)
+        dcs_root = dcs_doc.getroot()
+        # The DCS schema declares the root as dataCompositionSchema (lowercase);
+        # add the uppercase element the Designer writes to the schema itself.
+        has_root = any(
+            isinstance(node.tag, str) and etree.QName(node).localname == "element"
+            and node.get("name") == "DataCompositionSchema" for node in dcs_root)
+        if not has_root:
+            lower = next(
+                (node for node in dcs_root
+                 if isinstance(node.tag, str) and etree.QName(node).localname == "element"
+                 and node.get("name") == "dataCompositionSchema"), None)
+            element = etree.SubElement(dcs_root, f"{{{XS_NS}}}element")
+            element.set("name", "DataCompositionSchema")
+            element.set("type", (lower.get("type") if lower is not None and lower.get("type")
+                                 else "DataCompositionSchema"))
+            dcs_doc.write(dcs_path, xml_declaration=True, encoding="UTF-8")
+        try:
+            return etree.XMLSchema(etree.parse(dcs_path)), temp_dir
+        except Exception as exc:  # noqa: BLE001 - a schema-set compile failure is a warning
+            report_warn(f"XSD: schemas in '{use_dir}' do not compile — not checked: {exc}")
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return None, None
+    except Exception as exc:  # noqa: BLE001 - never crash the skill on schemas
+        report_warn(f"XSD: schemas in '{use_dir}' do not compile — not checked: {exc}")
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        return None, None
+
+
+def _xsi_info(node):
+    raw = node.get(XSI_TYPE) or ""
+    xsi_ns = ""
+    xsi_local = ""
+    if raw:
+        parts = raw.split(":")
+        xsi_local = parts[-1]
+        if len(parts) > 1:
+            xsi_ns = node.nsmap.get(parts[0]) or ""
+    return xsi_ns, xsi_local
+
+
+def invoke_xsd_check():
+    global xsd_note
+    template_dir = os.path.dirname(resolved_path)
+    xsd_root = resolve_xsd_root(template_dir)
+    if not xsd_root:
+        candidate = get_xsd_root_candidate(template_dir)
+        where = f" in '{candidate}'" if candidate else ""
+        xsd_note = f"XSD not checked: no schemas{where} (v8-xsd-fetch)"
+        return
+    anchor = find_dump_anchor(template_dir)
+    version = get_root_version(anchor) if anchor else None
+    if not version or get_format_rank(version) == 0:
+        xsd_note = "XSD not checked: template outside a dump"
+        return
+
+    # Exact version - errors; the nearest newer - warnings; only older - skip
+    candidates = []
+    try:
+        entries = os.listdir(xsd_root)
+    except OSError:
+        entries = []
+    for name in entries:
+        full = os.path.join(xsd_root, name)
+        if not os.path.isdir(full) or not XSD_DIR_RE.match(name):
+            continue
+        if get_format_rank(name) < get_format_rank(version):
+            continue
+        if test_xsd_version_dir(full):
+            candidates.append((get_format_rank(name), name, full))
+    candidates.sort()
+    if not candidates:
+        report_warn(f"XSD: no schemas for format {version} in '{xsd_root}' — not checked")
+        return
+    _, use_version, use_dir = candidates[0]
+    exact = use_version == version
+
+    schema, temp_dir = _compile_xsd(use_dir)
+    if schema is None:
+        return
+    try:
+        document = etree.parse(resolved_path)
+        schema.validate(document)
+        model = get_xsd_model(use_dir)
+        tag = f"XSD {use_version}" if exact else f"XSD {use_version} (no schemas for {version})"
+
+        # Element index by source line: the ancestor chain and preceding siblings
+        # are what the order hint needs.
+        line_index = {}
+
+        def walk(node, ancestors):
+            qn = etree.QName(node)
+            xsi_ns, xsi_local = _xsi_info(node)
+            entry = {"name": qn.localname, "ns": qn.namespace,
+                     "xsiNs": xsi_ns, "xsiLocal": xsi_local,
+                     "xsiKey": f"{xsi_ns}|{xsi_local}" if xsi_ns else None,
+                     "children": []}
+            preceding = list(ancestors[-1]["children"]) if ancestors else []
+            if node.sourceline:
+                line_index.setdefault(node.sourceline, []).append((node, list(ancestors), preceding))
+            for child in node:
+                if not isinstance(child.tag, str):
+                    continue
+                walk(child, ancestors + [entry])
+                entry["children"].append(etree.QName(child).localname)
+
+        walk(root, [])
+
+        def pick_candidate(line, message):
+            candidates_on_line = line_index.get(line, [])
+            match = re.search(r"Element '\{([^}]*)\}([^']*)'", message) or re.search(r"Element '([^']*)'", message)
+            name = None
+            if match:
+                name = match.group(2) if match.lastindex == 2 else match.group(1)
+            if name:
+                for node, ancestors, preceding in candidates_on_line:
+                    if etree.QName(node).localname == name:
+                        return node, ancestors, preceding
+            return candidates_on_line[0] if candidates_on_line else (None, [], [])
+
+        found = 0
+        for log_entry in schema.error_log:
+            if stopped:
+                break
+            line = log_entry.line or 0
+            node, ancestors, preceding = pick_candidate(line, log_entry.message)
+            if node is None:
+                found += 1
+                message = f"{tag}, line {line}: {compress_xsd_message(log_entry.message)}"
+                if exact:
+                    report_error(message)
+                else:
+                    report_warn(message)
+                continue
+            local = etree.QName(node).localname
+            xsi_ns, xsi_local = _xsi_info(node)
+            parent_name = ancestors[-1]["name"] if ancestors else ""
+            if test_xsd_platform_noise(local, parent_name, xsi_ns, xsi_local):
+                continue
+            # An invalid boolean was already reported by the value check (section 17)
+            if local == "value" and xsi_ns == XS_NS and xsi_local == "boolean":
+                continue
+            found += 1
+            hint = get_xsd_order_hint(model, ancestors, local, preceding)
+            text = hint if hint else compress_xsd_message(log_entry.message)
+            message = f"{tag}, line {line}: {parent_name}/{local}: {text}"
+            if exact:
+                report_error(message)
+            else:
+                report_warn(message)
+        if found == 0:
+            report_ok(f"{tag}: order, types and values OK")
+    finally:
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+invoke_xsd_check()
 
 # ── Final output ──────────────────────────────────────────────
 

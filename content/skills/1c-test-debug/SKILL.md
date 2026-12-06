@@ -1,6 +1,6 @@
 ---
 name: 1c-test-debug
-description: "Facts from a running 1C test infobase: run BSL and read the event log through a debug extension over HTTP, call HTTP services with .dev.env credentials, check module compilation in Designer. Use for server-side checks, runtime errors and HTTP service tests."
+description: "Test infobase: BSL, event log, HTTP, /CheckModules."
 ---
 
 # 1C test and debug tools
@@ -54,6 +54,8 @@ Two kinds of check go through `Dbg_Executor`, and only the first is Gate 3a (`co
 - **With a rolled-back transaction** (below) — creates the state it needs. Gate 3a forbids that, so it is reported as a server-side check of this skill, not as Gate 3a. A check worth repeating is saved as a `unit` test of `1c-ui-testing` — the project runner `content/skills/1c-business-tests/SKILL.md` reuses.
 
 No debug extension in the infobase — Gate 3a is not run (`Gate 3a not run — debug extension not loaded`); installing it is offered as above.
+
+**Never in parallel with a UI driver.** Do not run `Dbg_Executor` while a UI driver works the same infobase — QA MCP, the `1c-ui-testing` runner or a browser. UI-driving sessions are serialized per infobase and target client/port, and this skill adds no exception. Gate 3a scope is unchanged: the fallback stays read-only and only under `TOOL_DATA=auto` without `1c-data-mcp`.
 
 ## Server-side checks
 

@@ -105,6 +105,88 @@ V8_NS = "http://v8.1c.ru/8.1/data/core"
 NSMAP = {"md": MD_NS, "v8": V8_NS}
 
 
+def safe_segment(name, what):
+    text = str(name)
+    if (text == '' or text in ('.', '..') or '/' in text or '\\' in text
+            or re.match(r'^[A-Za-z]:', text) is not None
+            or re.search(r'[\x00-\x1f]', text) is not None):
+        print(f"[ERROR] {what} {text!r} is not a single file-name segment")
+        sys.exit(1)
+
+
+def assert_writable_target(path, what):
+    """A file we are about to mutate: canonical inside the config root, not a symlink
+    and not a hardlink.
+
+    Local hardening: save_xml_bom() rewrites in place (open 'wb' truncates the inode),
+    so a file with more than one link would change bytes OUTSIDE the configuration
+    tree as well. Removal therefore refuses such a target before the first write.
+    """
+    src_real = os.path.realpath(path)
+    root_real = os.path.realpath(CONFIG_ROOT)
+    if os.path.islink(path):
+        print(f"[ERROR] refusing to modify {what} through a symlink: {path}")
+        sys.exit(1)
+    try:
+        inside = os.path.commonpath([root_real, src_real]) == root_real
+    except ValueError:
+        inside = False
+    if not inside:
+        print(f"[ERROR] refusing to modify {what} outside the configuration directory: {path}")
+        sys.exit(1)
+    if os.path.exists(path) and os.stat(path).st_nlink > 1:
+        print(f"[ERROR] refusing to modify {what}: {path} is hardlinked "
+              "(an in-place rewrite would change bytes outside the configuration)")
+        sys.exit(1)
+
+
+def preflight_tree(config_root):
+    """Before ANY mutation: refuse a symlink anywhere in the tree and a hardlinked
+    XML file. Both can carry an external alias that an in-place rewrite would change.
+    Strict on purpose — a hardlinked dump XML is not a normal configuration layout."""
+    root_real = os.path.realpath(config_root)
+    for dirpath, dirnames, filenames in os.walk(config_root, followlinks=False):
+        for name in list(dirnames) + list(filenames):
+            full = os.path.join(dirpath, name)
+            if os.path.islink(full):
+                print(f"[ERROR] refusing to touch a symlink during removal: {full}")
+                sys.exit(1)
+            if not name.lower().endswith(".xml"):
+                continue
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            if st.st_nlink > 1:
+                print(f"[ERROR] refusing to touch hardlinked XML during removal: {full} "
+                      f"({st.st_nlink} links)")
+                sys.exit(1)
+    # The registry is written too, and it may sit outside os.walk's XML pass only if
+    # the layout is unusual — check it explicitly.
+    for registry in (os.path.join(config_root, "Configuration.xml"),):
+        if os.path.isfile(registry):
+            st = os.stat(registry)
+            if st.st_nlink > 1:
+                print(f"[ERROR] refusing to touch hardlinked XML during removal: {registry} "
+                      f"({st.st_nlink} links)")
+                sys.exit(1)
+
+
+def confine(root, path, what):
+    """Destructive targets must resolve under the configuration root (canonical
+    realpath, so an existing symlink in the path cannot point outside)."""
+    root_real = os.path.realpath(root)
+    real = os.path.realpath(path)
+    try:
+        common = os.path.commonpath([root_real, real])
+    except ValueError:
+        common = ''
+    if common != root_real:
+        print(f"[ERROR] refusing to touch {what} outside the configuration directory: {path}")
+        sys.exit(1)
+    return real
+
+
 def localname(el):
     return etree.QName(el.tag).localname
 
@@ -137,6 +219,9 @@ def main():
     if not os.path.isdir(config_dir):
         print(f"[ERROR] Config directory not found: {config_dir}")
         sys.exit(1)
+    config_dir = os.path.realpath(config_dir)
+    global CONFIG_ROOT
+    CONFIG_ROOT = config_dir
 
     config_xml = os.path.join(config_dir, "Configuration.xml")
     if not os.path.isfile(config_xml):
@@ -144,19 +229,43 @@ def main():
         sys.exit(1)
 
     # --- Parse object spec ---
-    parts = args.Object.split(".", 1)
-    if len(parts) != 2 or not parts[0] or not parts[1]:
-        print(f"[ERROR] Invalid object format '{args.Object}'. Expected: Type.Name (e.g. Catalog.\u0422\u043e\u0432\u0430\u0440\u044b)")
-        sys.exit(1)
+    # A table of an external data source is the only four-part name: it lives inside
+    # the source, is listed in the source's ChildObjects, not in Configuration.xml.
+    eds_source = None
+    eds_match = re.match(r'^ExternalDataSource\.([^.]+)\.Table\.(.+)$', args.Object)
+    if eds_match:
+        eds_source = eds_match.group(1)
+        obj_type = "Table"
+        obj_name = eds_match.group(2)
+        safe_segment(eds_source, "ExternalDataSource name")
+        safe_segment(obj_name, "ExternalDataSource table name")
+        type_plural = os.path.join("ExternalDataSources", eds_source, "Tables")
+    else:
+        parts = args.Object.split(".", 1)
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            print(f"[ERROR] Invalid object format '{args.Object}'. Expected: Type.Name (e.g. Catalog.\u0422\u043e\u0432\u0430\u0440\u044b) "
+                  "or ExternalDataSource.\u0418\u0441\u0442\u043e\u0447\u043d\u0438\u043a.Table.\u0422\u0430\u0431\u043b\u0438\u0446\u0430")
+            sys.exit(1)
+        obj_type = parts[0]
+        obj_name = parts[1]
+        safe_segment(obj_name, f"{obj_type} name")
+        if obj_type not in TYPE_PLURAL_MAP:
+            print(f"[ERROR] Unknown type '{obj_type}'. Supported: {', '.join(TYPE_PLURAL_MAP.keys())}")
+            sys.exit(1)
+        type_plural = TYPE_PLURAL_MAP[obj_type]
 
-    obj_type = parts[0]
-    obj_name = parts[1]
-
-    if obj_type not in TYPE_PLURAL_MAP:
-        print(f"[ERROR] Unknown type '{obj_type}'. Supported: {', '.join(TYPE_PLURAL_MAP.keys())}")
-        sys.exit(1)
-
-    type_plural = TYPE_PLURAL_MAP[obj_type]
+    # Registry where the object is listed: Configuration.xml, or the source file for a table.
+    if eds_source:
+        registry_xml = os.path.join(config_dir, "ExternalDataSources", f"{eds_source}.xml")
+        registry_root = "ExternalDataSource"
+        registry_label = f"ExternalDataSources/{eds_source}.xml"
+        if not os.path.isfile(registry_xml):
+            print(f"[ERROR] \u0412\u043d\u0435\u0448\u043d\u0438\u0439 \u0438\u0441\u0442\u043e\u0447\u043d\u0438\u043a '{eds_source}' \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d: {registry_label}")
+            sys.exit(1)
+    else:
+        registry_xml = config_xml
+        registry_root = "Configuration"
+        registry_label = "Configuration.xml"
 
     print(f"=== meta-remove: {obj_type}.{obj_name} ===")
     print()
@@ -170,8 +279,8 @@ def main():
 
     # --- 1. Find object files ---
     type_dir = os.path.join(config_dir, type_plural)
-    obj_xml = os.path.join(type_dir, f"{obj_name}.xml")
-    obj_dir = os.path.join(type_dir, obj_name)
+    obj_xml = confine(config_dir, os.path.join(type_dir, f"{obj_name}.xml"), "object XML")
+    obj_dir = confine(config_dir, os.path.join(type_dir, obj_name), "object directory")
 
     # Support guard — removal requires the object be снят-с-поддержки (f1=2).
     support_guard.assert_edit_allowed(obj_xml, "removed")
@@ -181,9 +290,9 @@ def main():
 
     if not has_xml and not has_dir:
         # Check if registered in Configuration.xml before proceeding
-        cfg_check_tree = etree.parse(config_xml, etree.XMLParser(remove_blank_text=False))
+        cfg_check_tree = etree.parse(registry_xml, etree.XMLParser(remove_blank_text=False))
         cfg_check_root = cfg_check_tree.getroot()
-        child_objects = cfg_check_root.find(f"{{{MD_NS}}}Configuration/{{{MD_NS}}}ChildObjects")
+        child_objects = cfg_check_root.find(f"{{{MD_NS}}}{registry_root}/{{{MD_NS}}}ChildObjects")
         registered_in_cfg = False
         if child_objects is not None:
             for child in child_objects:
@@ -191,7 +300,7 @@ def main():
                     registered_in_cfg = True
                     break
         if not registered_in_cfg:
-            print(f"[ERROR] Object not found: {type_plural}/{obj_name}.xml and not registered in Configuration.xml")
+            print(f"[ERROR] Object not found: {type_plural}/{obj_name}.xml and not registered in {registry_label}")
             sys.exit(1)
         print(f"[WARN]  Object files not found: {type_plural}/{obj_name}.xml")
         print("        Proceeding with deregistration only...")
@@ -213,7 +322,15 @@ def main():
         for ref_name in TYPE_REF_NAMES[obj_type]:
             search_patterns.append(f"{ref_name}.{obj_name}")
 
-    # 2) BSL code references
+    # 2) External data source references: the source itself and its tables
+    if obj_type == "ExternalDataSource":
+        search_patterns.append(f"ExternalDataSource.{obj_name}.")
+        search_patterns.append(f"ExternalDataSources.{obj_name}")
+    if eds_source:
+        search_patterns.append(f"ExternalDataSource.{eds_source}.Table.{obj_name}")
+        search_patterns.append(f"ExternalDataSourceTableRef.{eds_source}.{obj_name}")
+
+    # 3) BSL code references
     ru_mgr = TYPE_RU_MANAGER.get(obj_type)
     if ru_mgr:
         search_patterns.append(f"{ru_mgr}.{obj_name}")
@@ -313,6 +430,61 @@ def main():
             if type_name_ref in content:
                 references.append({"File": rel_path, "Pattern": type_name_ref})
 
+    # Local hardening: before ANY mutation (form slots, registry, deletion) refuse a
+    # symlink that leaves the configuration tree and a subsystem cycle.
+    preflight_tree(config_dir)
+
+    # Form slots of the removed object: <DefaultListForm>Catalog.X.Form.Y</...>,
+    # <ChoiceForm>, <SettingsStorage>, a home-page item. Without -Force they block;
+    # with -Force exactly these slots are cleared to <Tag/> (the platform keeps empty
+    # slots), the rest of the owner file is untouched.
+    form_slot_re = re.compile(r'^(?:' + re.escape(f'{obj_type}.{obj_name}.Form.')
+                              + r'|' + re.escape(f'CommonForm.{obj_name}') + r')')
+    form_slots = []
+    for root_path, _dirs, files in os.walk(config_dir):
+        for fname in files:
+            if not fname.lower().endswith(".xml"):
+                continue
+            full_path = os.path.join(root_path, fname)
+            if exclude_file and os.path.normcase(full_path) == os.path.normcase(exclude_file):
+                continue
+            skip = any(
+                os.path.normcase(full_path).startswith(os.path.normcase(ed + os.sep))
+                or os.path.normcase(full_path) == os.path.normcase(ed)
+                for ed in exclude_dirs)
+            if skip:
+                continue
+            rel = os.path.relpath(full_path, config_dir)
+            try:
+                slot_tree = etree.parse(full_path, etree.XMLParser(remove_blank_text=False))
+            except Exception:
+                continue
+            changed = False
+            for node in slot_tree.getroot().iter():
+                if not isinstance(node.tag, str):
+                    continue
+                value = (node.text or "").strip()
+                if value and form_slot_re.match(value):
+                    form_slots.append((full_path, rel, localname(node), value))
+                    if args.Force and not args.DryRun:
+                        node.text = None
+                        changed = True
+            if changed:
+                assert_writable_target(full_path, "form-slot owner")
+                save_xml_bom(slot_tree, full_path)
+
+    if form_slots:
+        print("--- Form slots ---")
+        for _path, rel, tag, value in form_slots[:20]:
+            print(f"        {rel}")
+            print(f"          slot: <{tag}>{value}</{tag}>")
+        if args.Force:
+            print(f"[OK]    Cleared {len(form_slots)} form slot(s)")
+        else:
+            for _path, rel, tag, value in form_slots:
+                references.append({"File": rel, "Pattern": f"<{tag}>{value}</{tag}>"})
+            print()
+
     if references:
         print(f"[WARN]  Found {len(references)} reference(s) to {obj_type}.{obj_name}:")
         print()
@@ -337,17 +509,17 @@ def main():
     else:
         print("[OK]    No references found")
 
-    # --- 3. Remove from Configuration.xml ChildObjects ---
+    # --- 3. Remove from the registry ChildObjects (Configuration.xml or source file) ---
     print()
-    print("--- Configuration.xml ---")
+    print(f"--- {registry_label} ---")
 
     xml_parser = etree.XMLParser(remove_blank_text=False)
-    tree = etree.parse(config_xml, xml_parser)
+    tree = etree.parse(registry_xml, xml_parser)
     xml_root = tree.getroot()
 
-    cfg_node = xml_root.find(f"{{{MD_NS}}}Configuration")
+    cfg_node = xml_root.find(f"{{{MD_NS}}}{registry_root}")
     if cfg_node is None:
-        print("[ERROR] Configuration element not found in Configuration.xml")
+        print(f"[ERROR] {registry_root} element not found in {registry_label}")
         errors += 1
     else:
         child_objects = cfg_node.find(f"{{{MD_NS}}}ChildObjects")
@@ -359,14 +531,16 @@ def main():
                 if localname(child) == obj_type and (child.text or "").strip() == obj_name:
                     found = True
                     if not args.DryRun:
-                        # Remove preceding whitespace (tail of previous sibling or text of parent)
+                        # The removed node's tail carries the indentation before the NEXT
+                        # sibling; transfer it to the previous sibling / parent text so the
+                        # rest of the file keeps its formatting (Remove-NodeWithIndent).
                         prev = child.getprevious()
+                        tail = child.tail
                         if prev is not None:
-                            if prev.tail and prev.tail.strip() == "":
-                                prev.tail = prev.tail.rsplit("\n", 1)[0] + "\n" if "\n" in prev.tail else ""
-                                if not prev.tail.strip():
-                                    # Keep just the last newline+indent before the next element
-                                    pass
+                            if prev.tail and not prev.tail.strip():
+                                prev.tail = tail
+                        elif not (child_objects.text or '').strip():
+                            child_objects.text = tail
                         child_objects.remove(child)
                     print(f"[OK]    Removed <{obj_type}>{obj_name}</{obj_type}> from ChildObjects")
                     actions += 1
@@ -376,8 +550,9 @@ def main():
 
         # Save Configuration.xml
         if actions > 0 and not args.DryRun:
-            save_xml_bom(tree, config_xml)
-            print("[OK]    Configuration.xml saved")
+            assert_writable_target(registry_xml, "registry")
+            save_xml_bom(tree, registry_xml)
+            print(f"[OK]    {registry_label} saved")
 
     # --- 4. Remove from subsystem Content ---
     print()
@@ -387,11 +562,18 @@ def main():
     subsystems_found = 0
     subsystems_cleaned = 0
 
+    visited_subdirs = set()
+
     def remove_from_subsystems(dir_path):
         nonlocal subsystems_found, subsystems_cleaned
 
         if not os.path.isdir(dir_path):
             return
+        real_dir = os.path.realpath(dir_path)
+        if real_dir in visited_subdirs:
+            print(f"[ERROR] subsystem directory cycle: {dir_path}")
+            sys.exit(1)
+        visited_subdirs.add(real_dir)
 
         for fname in os.listdir(dir_path):
             if not fname.lower().endswith(".xml"):
@@ -442,12 +624,14 @@ def main():
                     subsystems_cleaned += 1
 
             if modified and not args.DryRun:
+                assert_writable_target(xml_file, "subsystem")
                 save_xml_bom(ss_tree, xml_file)
 
             # Recurse into child subsystems
             base_name = os.path.splitext(fname)[0]
             child_dir = os.path.join(dir_path, base_name, "Subsystems")
             if os.path.isdir(child_dir):
+                assert_writable_target(os.path.join(child_dir, "x"), "subsystem directory")
                 remove_from_subsystems(child_dir)
 
     if os.path.isdir(subsystems_dir):

@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-# xdto-compile v1.1 — Build a 1C XDTO package from an XML Schema (XSD)
+# xdto-compile v1.18 — Build a 1C XDTO package from an XML Schema (XSD)
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 #
-# Python port of xdto-compile.ps1 v1.1. Deviations from the .ps1:
+# Python port of xdto-compile.ps1 v1.18. Deviations from the .ps1:
 #   * the support guard lives centrally in tools/_shared/support_guard.py
 #     (the .ps1 inlines the same logic per script);
 #   * -Synonym accepts either a plain string ("ru" is assumed) or a JSON object
 #     {"ru": "...", "en": "..."} — the .ps1 takes a PowerShell hashtable there;
 #   * when the metadata object file already exists (a -Force rebuild, i.e. the
 #     path xdto-edit takes), its uuid and its MetaDataObject/@version are kept.
-#     The .ps1 mints a fresh uuid and hardcodes version="2.17" on every run, which
-#     changes the object's identity and downgrades the format on a mere edit —
-#     see metadata-xml-workarounds.md §4 (UUID stability) and subagent-pipeline.md
-#     stage 4a ("UUIDs preserved on edits, not regenerated").
-# Everything else — attribute order, the dNpN prefix scheme, particle
-# flattening, warnings, Configuration.xml registration — is byte-faithful.
+#     The .ps1 mints a fresh uuid and re-derives the version from the neighbour
+#     Configuration.xml on every run, which changes the object's identity and can
+#     downgrade the format on a mere edit — see metadata-xml-workarounds.md §4
+#     (UUID stability) and subagent-pipeline.md stage 4a ("UUIDs preserved on
+#     edits, not regenerated").
+# Ported from v1.18: the format-version lookup (nearest Configuration.xml or
+# external object root, 2.17 by default), the xmlns:pal header of format 2.21,
+# and the raw-text registration in Configuration.xml with the canonical
+# ChildObjects type order and NEW_OBJECT_POSITION (end / byName). Everything
+# else — attribute order, the dNpN prefix scheme, particle flattening, warnings —
+# is byte-faithful.
 
 import argparse
 import json
@@ -27,7 +32,10 @@ from lxml import etree
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "..", "_shared"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "..", "_common"))
 import support_guard  # noqa: E402
+import dev_env  # noqa: E402
 
 XDTO_NS = "http://v8.1c.ru/8.1/xdto"
 XS_NS = "http://www.w3.org/2001/XMLSchema"
@@ -683,61 +691,243 @@ def fill_complex_type(node, ct, target_ns):
     set_type_flags(node, ct, is_open[0], cho)
 
 
-# --- Configuration.xml registration ---
+# --- Format version and Configuration.xml registration -----------------------
 
-def register_in_configuration(config_xml_path, name):
-    if not os.path.isfile(config_xml_path):
+# Объявления пространств имён — одной переменной: место эмиссии её только интерполирует.
+XMLNS_DECL = (
+    'xmlns="http://v8.1c.ru/8.3/MDClasses" '
+    'xmlns:app="http://v8.1c.ru/8.2/managed-application/core" '
+    'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" '
+    'xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" '
+    'xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" '
+    'xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" '
+    'xmlns:style="http://v8.1c.ru/8.1/data/ui/style" '
+    'xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" '
+    'xmlns:v8="http://v8.1c.ru/8.1/data/core" '
+    'xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" '
+    'xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" '
+    'xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" '
+    'xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" '
+    'xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" '
+    'xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" '
+    'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"')
+
+PALETTE_NS = ' xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette"'
+
+
+def find_v8_project(start):
+    directory = os.path.abspath(start)
+    while True:
+        candidate = os.path.join(directory, ".v8-project.json")
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return None
+        directory = parent
+
+
+def detect_format_version(directory):
+    """Версия формата выгрузки: внешняя обработка/отчёт, затем Configuration.xml.
+
+    Автономная внешняя обработка/отчёт своего Configuration.xml не имеет — версию несёт
+    корень самой обработки. Без этого форма и макет внутри обработки 2.21 писались бы 2.17.
+    """
+    current = directory
+    while current:
+        ext_path = current + ".xml"
+        if os.path.isfile(ext_path):
+            with open(ext_path, "r", encoding="utf-8-sig", errors="replace") as handle:
+                head = handle.read(2000)
+            match = re.search(r'<MetaDataObject[^>]+version="(\d+\.\d+)"', head)
+            if re.search(r"<(ExternalDataProcessor|ExternalReport)[ >]", head) and match:
+                return match.group(1)
+        config_path = os.path.join(current, "Configuration.xml")
+        if os.path.isfile(config_path):
+            with open(config_path, "r", encoding="utf-8-sig", errors="replace") as handle:
+                head = handle.read(2000)
+            match = re.search(r'<MetaDataObject[^>]+version="(\d+\.\d+)"', head)
+            if match:
+                return match.group(1)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return "2.17"
+
+
+def get_format_rank(version):
+    match = re.match(r"^(\d+)\.(\d+)$", version or "")
+    if not match:
+        return 0
+    return int(match.group(1)) * 100 + int(match.group(2))
+
+
+def get_new_object_position(cfg_dir):
+    """'end' (default) или 'byName'; ключ .dev.env NEW_OBJECT_POSITION главнее."""
+    try:
+        if not cfg_dir:
+            cfg_dir = "."
+        value = dev_env.get_value("NEW_OBJECT_POSITION").strip()
+        if value:
+            return "byName" if value.lower() == "byname" else "end"
+        project = find_v8_project(os.getcwd()) or find_v8_project(os.path.abspath(cfg_dir))
+        if not project:
+            return "end"
+        with open(project, "r", encoding="utf-8-sig") as handle:
+            config = json.load(handle)
+        project_dir = os.path.dirname(project)
+        cfg_full = os.path.abspath(cfg_dir).rstrip("/\\")
+        for entry in (config.get("databases") or []):
+            if entry.get("configSrc") and entry.get("newObjectPosition"):
+                src = os.path.abspath(os.path.join(project_dir, entry["configSrc"])).rstrip("/\\")
+                if cfg_full == src or cfg_full.startswith(src + os.sep):
+                    return "byName" if str(entry["newObjectPosition"]).lower() == "byname" else "end"
+        if str(config.get("newObjectPosition") or "").lower() == "byname":
+            return "byName"
+        return "end"
+    except Exception:  # noqa: BLE001 - a malformed registry is "not configured"
+        return "end"
+
+
+# Виды, у которых порядок в дереве несёт смысл: автоматически их не упорядочиваем.
+_ORDER_SENSITIVE_TYPES = ("CommonAttribute", "Subsystem", "CommandGroup", "Language")
+
+# Канонический порядок видов в <ChildObjects>: новая группа вида встаёт на своё место,
+# иначе платформа переставит её при первой выгрузке.
+CHILD_OBJECT_TYPES = (
+    "Language", "Subsystem", "StyleItem", "Style",
+    "CommonPicture", "SessionParameter", "Role", "CommonTemplate",
+    "FilterCriterion", "CommonModule", "CommonAttribute", "ExchangePlan",
+    "XDTOPackage", "WebService", "HTTPService", "WSReference",
+    "EventSubscription", "ScheduledJob", "SettingsStorage", "FunctionalOption",
+    "FunctionalOptionsParameter", "DefinedType", "Bot", "PaletteColor",
+    "CommonCommand", "CommandGroup", "Constant", "CommonForm", "Catalog", "Document",
+    "DocumentNumerator", "Sequence", "DocumentJournal", "Enum",
+    "Report", "DataProcessor", "InformationRegister", "AccumulationRegister",
+    "ChartOfCharacteristicTypes", "ChartOfAccounts", "AccountingRegister",
+    "ChartOfCalculationTypes", "CalculationRegister",
+    "BusinessProcess", "Task", "ExternalDataSource", "IntegrationService",
+)
+
+
+def _metadata_name_key(name):
+    out = []
+    for char in name.lower():
+        if char == "\u0451":
+            char = "\u0435"
+        if char.isdigit():
+            out.append("1")
+        elif char.isalpha():
+            out.append("2")
+        else:
+            out.append("0")
+        out.append(char)
+    return "".join(out)
+
+
+def compare_metadata_names(left, right):
+    """Ordinal name order of the Configurator tree: -1 | 0 | 1."""
+    key_left, key_right = _metadata_name_key(left), _metadata_name_key(right)
+    if key_left < key_right:
+        return -1
+    if key_left > key_right:
+        return 1
+    if left < right:
+        return -1
+    if left > right:
+        return 1
+    return 0
+
+
+def register_in_child_objects(parent_xml_path, parent_tag, child_tag, child_name):
+    """Register a child in <ChildObjects>; returns added | already | no-childobj | no-config.
+
+    Правка по сырому тексту: сериализация DOM переписала бы файл целиком, а текстовая
+    вставка хранит его байт-в-байт — дельта ровно в одну строку. DOM выше — только на
+    чтение: найти ChildObjects и отсечь дубликат.
+    """
+    if not os.path.isfile(parent_xml_path):
         return "no-config"
-    parser = etree.XMLParser(remove_blank_text=False)
-    tree = etree.parse(config_xml_path, parser)
-    root = tree.getroot()
+    root = etree.parse(parent_xml_path, etree.XMLParser(remove_blank_text=False)).getroot()
     ns = {"md": MD_NS}
-    found = root.xpath("//md:Configuration/md:ChildObjects", namespaces=ns)
+    found = root.xpath("//md:%s/md:ChildObjects" % parent_tag, namespaces=ns)
     if not found:
         return "no-childobj"
-    child_objects = found[0]
+    already = False
+    for child in found[0]:
+        if (isinstance(child.tag, str) and local_name(child) == child_tag
+                and (child.text or "") == child_name):
+            already = True
+            break
+    if already:
+        return "already"
 
-    existing = child_objects.xpath("md:XDTOPackage", namespaces=ns)
-    for e in existing:
-        if (e.text or "") == name:
-            return "already"
+    with open(parent_xml_path, "rb") as handle:
+        raw = handle.read()
+    if raw[:3] == b"\xef\xbb\xbf":
+        raw = raw[3:]
+    content = raw.decode("utf-8")
+    eol = "\r\n" if "\r\n" in content else "\n"
+    entry = "<%s>%s</%s>" % (child_tag, esc_text(child_name), child_tag)
 
-    new_elem = etree.SubElement(child_objects, "{%s}XDTOPackage" % MD_NS)
-    new_elem.text = name
-    child_objects.remove(new_elem)
+    block = re.search(r"(?s)<ChildObjects\s*>.*?</ChildObjects>", content)
+    if not block:
+        empty = re.search(r"<ChildObjects\s*/>", content)
+        if not empty:
+            return "no-childobj"
+        replacement = "<ChildObjects>%s\t\t\t%s%s\t\t</ChildObjects>" % (eol, entry, eol)
+        new_content = content[:empty.start()] + replacement + content[empty.end():]
+        _write_child_objects(parent_xml_path, new_content)
+        return "added"
 
-    if existing:
-        last_elem = existing[-1]
-        new_elem.tail = last_elem.tail
-        last_elem.tail = "\n\t\t\t"
-        last_elem.addnext(new_elem)
-    elif len(child_objects):
-        last_child = child_objects[-1]
-        new_elem.tail = last_child.tail
-        last_child.tail = "\n\t\t\t"
-        last_child.addnext(new_elem)
+    # byName: перед первым объектом того же вида, чьё имя больше нового.
+    # Виды с осмысленным порядком в дереве пропускаем.
+    if (child_tag not in _ORDER_SENSITIVE_TYPES
+            and get_new_object_position(os.path.dirname(os.path.abspath(parent_xml_path)))
+            == "byName"):
+        pattern = re.compile(r"(?m)^([ \t]*)<%s>([^<]*)</%s>" % (child_tag, child_tag))
+        for match in pattern.finditer(content, block.start(), block.end()):
+            if compare_metadata_names(match.group(2), child_name) > 0:
+                new_content = (content[:match.start()] + match.group(1) + entry + eol
+                               + content[match.start():])
+                _write_child_objects(parent_xml_path, new_content)
+                return "added"
+
+    close_same = "</%s>" % child_tag
+    last_same = content.rfind(close_same, block.start(), block.end())
+    if last_same >= 0:
+        insert_at = last_same + len(close_same)
+        new_content = content[:insert_at] + eol + "\t\t\t" + entry + content[insert_at:]
     else:
-        child_objects.text = "\n\t\t\t"
-        new_elem.tail = "\n\t\t"
-        child_objects.append(new_elem)
-
-    # Пролог и эпилог берём из исходного файла байт в байт: XmlWriter в .ps1
-    # работает с PreserveWhitespace, lxml же теряет пробелы вне корня
-    with open(config_xml_path, "rb") as f:
-        raw = f.read()
-    bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
-    body = raw[len(bom):]
-    m = re.match(rb"(<\?xml[^>]*\?>)(\s*)", body)
-    prologue = (m.group(1) + m.group(2)) if m else b'<?xml version="1.0" encoding="UTF-8"?>\n'
-    epilogue = re.search(rb"(\s*)\Z", body).group(1)
-
-    data = etree.tostring(root, encoding="unicode").encode("utf-8")
-    # lxml нормализует переводы строк в LF; исходный стиль файла сохраняем
-    if b"\r\n" in body:
-        data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-    with open(config_xml_path, "wb") as f:
-        f.write(bom + prologue + data + epilogue)
+        own_index = (CHILD_OBJECT_TYPES.index(child_tag)
+                     if child_tag in CHILD_OBJECT_TYPES else -1)
+        anchor = None
+        if own_index >= 0:
+            type_pattern = re.compile(r"(?m)^([ \t]*)<(\w+)>[^<]*</\2>")
+            for match in type_pattern.finditer(content, block.start(), block.end()):
+                other = match.group(2)
+                other_index = (CHILD_OBJECT_TYPES.index(other)
+                               if other in CHILD_OBJECT_TYPES else -1)
+                if other_index > own_index:
+                    anchor = match
+                    break
+        if anchor is not None:
+            new_content = (content[:anchor.start()] + anchor.group(1) + entry + eol
+                           + content[anchor.start():])
+        else:
+            close_at = content.rfind("</ChildObjects>", block.start(), block.end())
+            new_content = (content[:close_at] + "\t" + entry + eol + "\t\t"
+                           + content[close_at:])
+    _write_child_objects(parent_xml_path, new_content)
     return "added"
+
+
+def _write_child_objects(path, content):
+    # The platform dump keeps a UTF-8 BOM on Configuration.xml; the .ps1 writes one too.
+    with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+        handle.write(content)
 
 
 def main():
@@ -909,6 +1099,7 @@ def main():
 
     output_dir = args.OutputDir
     support_guard.assert_edit_allowed(output_dir, "editable")
+    format_version = detect_format_version(output_dir)
 
     pkg_root = os.path.join(output_dir, "XDTOPackages")
     pkg_dir = os.path.join(pkg_root, name)
@@ -947,9 +1138,11 @@ def main():
         comment = meta_comment
 
     # Пересборка существующего пакета: идентичность объекта и версия формата
-    # принадлежат конфигурации, а не сборщику — забираем их из текущего файла
+    # принадлежат конфигурации, а не сборщику — забираем их из текущего файла.
+    # Новый пакет получает версию формата ближайшей Configuration.xml (или корня
+    # внешней обработки/отчёта), 2.17 — только если её нет.
     pkg_uuid = None
-    md_version = "2.17"
+    md_version = format_version
     if os.path.isfile(md_file):
         try:
             existing_root = etree.parse(md_file).getroot()
@@ -965,29 +1158,19 @@ def main():
     if not pkg_uuid:
         pkg_uuid = str(uuid_mod.uuid4())
 
+    xmlns_decl = XMLNS_DECL
+    # 2.21 (8.5) added the palette namespace for <Color> of an enum value. It goes
+    # in place (after lf, before style): the platform keeps declarations alphabetical.
+    if get_format_rank(md_version) >= 221:
+        xmlns_decl = xmlns_decl.replace(" xmlns:style=", PALETTE_NS + " xmlns:style=")
+
     md_lines = []
 
     def M(s):
         md_lines.append(s + "\r\n")
 
     M('<?xml version="1.0" encoding="UTF-8"?>')
-    M('<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" '
-      'xmlns:app="http://v8.1c.ru/8.2/managed-application/core" '
-      'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" '
-      'xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" '
-      'xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" '
-      'xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" '
-      'xmlns:style="http://v8.1c.ru/8.1/data/ui/style" '
-      'xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" '
-      'xmlns:v8="http://v8.1c.ru/8.1/data/core" '
-      'xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" '
-      'xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" '
-      'xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" '
-      'xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" '
-      'xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" '
-      'xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" '
-      'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
-      'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="%s">' % md_version)
+    M('<MetaDataObject %s version="%s">' % (xmlns_decl, md_version))
     M('\t<XDTOPackage uuid="%s">' % pkg_uuid)
     M("\t\t<Properties>")
     M("\t\t\t<Name>%s</Name>" % esc_text(name))
@@ -1034,7 +1217,8 @@ def main():
                      "нет. Платформа отвергнет пакет при обновлении — соберите зависимость "
                      "первой" % imp)
 
-    reg_result = register_in_configuration(os.path.join(output_dir, "Configuration.xml"), name)
+    reg_result = register_in_child_objects(os.path.join(output_dir, "Configuration.xml"),
+                                           "Configuration", "XDTOPackage", name)
 
     # --- Report ---
     type_count = sum(1 for c in pkg_node.Children if c.Tag in ("objectType", "valueType"))
@@ -1054,6 +1238,9 @@ def main():
         print("  Configuration.xml: <XDTOPackage>%s</XDTOPackage> добавлен в ChildObjects" % name)
     elif reg_result == "already":
         print("  Configuration.xml: <XDTOPackage>%s</XDTOPackage> уже зарегистрирован" % name)
+    elif reg_result == "no-childobj":
+        sys.stderr.write("ПРЕДУПРЕЖДЕНИЕ: Configuration.xml найден, но <ChildObjects> "
+                         "не найден\n")
     elif reg_result == "no-config":
         print("  Configuration.xml не найден — регистрация пропущена")
 

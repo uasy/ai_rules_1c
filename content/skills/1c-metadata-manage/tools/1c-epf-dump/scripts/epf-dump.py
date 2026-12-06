@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-# epf-dump v1.11 — Dump external data processor or report (EPF/ERF) to XML sources
+# epf-dump v1.25 — Dump external data processor or report (EPF/ERF) to XML sources
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with epf-dump.ps1 v1.25 (upstream 4a8f523): absolute paths for -InfoBasePath
+# (project root), -InputFile/-OutputDir (working directory), batch-command guard, secret
+# masking longest-first, /DumpResult verdict. Local: *nix platform layout and the pure-Python
+# runtime (no pwsh).
 
 import argparse
 import atexit
@@ -109,6 +113,66 @@ def run_ibcmd(cmd, has_username=False, warn_no_user=True):
     return subprocess.run(cmd, input="", capture_output=True, encoding="utf-8", errors="replace")
 
 
+_PROJECT_MARKERS = (".dev.env", ".v8-project.json")
+V8_BATCH_KEYS = [
+    "/CheckConfig", "/CheckModules", "/CheckCanApplyConfigurationExtensions",
+    "/DumpDBCfgList", "/DeleteCfg", "/UpdateCfg", "/CompareCfg", "/MergeCfg",
+    "/ManageCfgSupport", "/RollbackCfg", "/ConvertFiles",
+]
+
+
+def find_project_root(start=None):
+    origin = os.path.abspath(start or os.getcwd())
+    d = origin
+    while True:
+        if any(os.path.isfile(os.path.join(d, m)) for m in _PROJECT_MARKERS):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return origin
+        d = parent
+
+
+def _is_absolute(path):
+    return bool(os.path.isabs(path) or re.match(r"^[A-Za-z]:[\\/]", path) or path.startswith("\\\\"))
+
+
+def resolve_infobase_path(path):
+    if not path:
+        return path
+    if not _is_absolute(path):
+        path = os.path.join(find_project_root(), path)
+    path = os.path.abspath(path)
+    return path.rstrip("\\/") if len(path) > 3 else path
+
+
+def resolve_work_path(path):
+    if not path:
+        return path
+    if not _is_absolute(path):
+        path = os.path.abspath(os.path.join(os.getcwd(), path))
+    return path.rstrip("\\/") if len(path) > 3 else path
+
+
+def reject_batch_commands(extra_args, engine):
+    if engine == "ibcmd":
+        return
+    for token in extra_args:
+        for key in V8_BATCH_KEYS:
+            if platform_args.key_matches(token, key):
+                print("Error: %s is a batch command; passed via -AdditionalV8Arguments it "
+                      "would replace the skill's own operation (a command line runs only its "
+                      "last batch command)" % key, file=sys.stderr)
+                sys.exit(1)
+
+
+def mask_secrets(text, secrets):
+    """Longest value first: a shorter secret must not truncate a longer one."""
+    for value in sorted((v for v in secrets if v), key=len, reverse=True):
+        text = text.replace(value, "***")
+    return text
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -138,11 +202,16 @@ def main():
                              "(comma-separated or repeated). Use -Flag=value to pass them.")
     args = parser.parse_args()
 
+    args.InfoBasePath = resolve_infobase_path(args.InfoBasePath)
+    args.InputFile = resolve_work_path(args.InputFile)
+    args.OutputDir = resolve_work_path(args.OutputDir)
+
     # --- Resolve V8Path ---
     v8path = resolve_v8path(args.V8Path)
     engine = "ibcmd" if os.path.basename(v8path).lower().startswith("ibcmd") else "1cv8"
     extra_args = platform_args.resolve_extra_args(
         engine, args.AdditionalV8Arguments, args.AdditionalIbcmdArguments)
+    reject_batch_commands(extra_args, engine)
 
     # --- Validate database connection ---
     if not args.InfoBasePath and (not args.InfoBaseServer or not args.InfoBaseRef):
@@ -182,7 +251,7 @@ def main():
                 arguments.append(f"--password={args.Password}")
             arguments.append(f"--data={ib_data}")
             arguments = arguments + extra_args
-            print("Running: ibcmd " + platform_args.protect_secrets(
+            print("Running: ibcmd " + mask_secrets(
                 ' '.join(platform_args.format_args_for_display(arguments, engine)),
                 [args.Password, args.UserName]))
             result = run_ibcmd([v8path] + arguments, warn_no_user=False)
@@ -227,7 +296,7 @@ def main():
 
         # --- Execute ---
         arguments = arguments + extra_args
-        print("Running: 1cv8.exe " + platform_args.protect_secrets(
+        print("Running: 1cv8.exe " + mask_secrets(
             ' '.join(platform_args.format_args_for_display(arguments, engine)),
             [args.Password, args.UserName]))
         result = subprocess.run(

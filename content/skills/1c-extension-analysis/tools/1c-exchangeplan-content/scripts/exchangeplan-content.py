@@ -25,7 +25,7 @@
 #     kind of unverified claim this skill's tooling is built to avoid — don't do that.
 #
 # Companion to 1c-reference-finder (composite-type / code-query adoption reasons) and
-# cfe-diff -Mode A (per-child ObjectBelonging). Neither of those tools reads exchange-plan
+# cfe-diff (per-child ObjectBelonging). Neither of those tools reads exchange-plan
 # content — this one is the gap-filler for that specific question.
 
 import argparse

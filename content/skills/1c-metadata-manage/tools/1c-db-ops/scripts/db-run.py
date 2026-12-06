@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-# db-run v1.7 — Launch 1C:Enterprise
+# db-run v1.18 — Launch 1C:Enterprise
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with db-run.ps1 v1.18 (upstream 4a8f523): a relative -InfoBasePath resolves from the
+# project root and only an absolute path reaches the platform, the matching .v8-project.json
+# record supplies the platform version, batch commands are refused in the extra arguments.
 #
 # Deviation from db-run.ps1 (py twin only): three opt-in flags the PowerShell twin does not have.
 #   -Out <file>  passes /Out. In batch startup mode (/DisableStartupDialogs, always
@@ -64,7 +67,99 @@ def _version_key(p):
     return [int(x) for x in re.findall(r"\d+", _version_dir(p))]
 
 
-def resolve_v8path(v8path, client_kind="thick"):
+# --- Upstream 4a8f523 contracts (db-run.ps1 v1.18) --------------------------
+# platform_args.py is shared with tools outside this port, so the helpers below
+# are repeated in the paired db-* scripts — same as the .ps1 copies upstream.
+
+_PROJECT_MARKERS = (".dev.env", ".v8-project.json")
+V8_BATCH_KEYS = [
+    "/CheckConfig", "/CheckModules", "/CheckCanApplyConfigurationExtensions",
+    "/DumpDBCfgList", "/DeleteCfg", "/UpdateCfg", "/CompareCfg", "/MergeCfg",
+    "/ManageCfgSupport", "/RollbackCfg", "/ConvertFiles",
+]
+
+
+def find_project_root(start=None):
+    """Nearest directory with .dev.env or .v8-project.json walking up; the start directory
+    (normally the working directory) when neither exists — upstream canon."""
+    origin = os.path.abspath(start or os.getcwd())
+    d = origin
+    while True:
+        if any(os.path.isfile(os.path.join(d, m)) for m in _PROJECT_MARKERS):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return origin
+        d = parent
+
+
+def _same_path(a, b):
+    try:
+        na = os.path.normcase(os.path.normpath(os.path.abspath(a))).rstrip("\\/")
+        nb = os.path.normcase(os.path.normpath(os.path.abspath(b))).rstrip("\\/")
+    except Exception:
+        return False
+    return na == nb
+
+
+def find_project_db(info_base_path="", server="", ref=""):
+    """The .v8-project.json databases[] record matching this connection, or None."""
+    d = os.getcwd()
+    while True:
+        pf = os.path.join(d, ".v8-project.json")
+        if os.path.isfile(pf):
+            try:
+                with open(pf, encoding="utf-8-sig") as f:
+                    proj = json.load(f)
+            except Exception:
+                return None
+            for rec in proj.get("databases") or []:
+                if info_base_path and rec.get("path"):
+                    if _same_path(os.path.join(d, str(rec["path"])), info_base_path):
+                        return rec
+                if server and ref and rec.get("server") and rec.get("ref"):
+                    if (str(rec["server"]).lower() == server.lower()
+                            and str(rec["ref"]).lower() == ref.lower()):
+                        return rec
+            return None
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def _is_absolute(p):
+    return bool(os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p) or p.startswith("\\\\"))
+
+
+def resolve_infobase_path(path):
+    """A relative -InfoBasePath is relative to the project root; the platform always gets
+    an absolute path."""
+    if not path:
+        return path
+    if not _is_absolute(path):
+        path = os.path.join(find_project_root(), path)
+    path = os.path.abspath(path)
+    if len(path) > 3:
+        path = path.rstrip("\\/")
+    return path
+
+
+def reject_batch_commands(extra_args, engine):
+    """A Designer command line runs only its LAST batch command: one smuggled through the
+    additional arguments would replace the skill's own operation."""
+    if engine == "ibcmd":
+        return
+    for tok in extra_args:
+        for key in V8_BATCH_KEYS:
+            if platform_args.key_matches(tok, key):
+                print("Error: %s is a batch command; passed via -AdditionalV8Arguments it "
+                      "would replace the skill's own operation (a command line runs only its "
+                      "last batch command)" % key, file=sys.stderr)
+                sys.exit(1)
+
+
+def resolve_v8path(v8path, client_kind="thick", db_record=None):
     """Resolve path to a 1C executable (1cv8; ibcmd only when given explicitly).
 
     1c-rules extension over the upstream algorithm: `client_kind="thin"` resolves the thin client
@@ -73,8 +168,12 @@ def resolve_v8path(v8path, client_kind="thick"):
     """
     if not v8path:
         # 1c-rules: .dev.env is the single source of truth and wins over
-        # .v8-project.json, which stays supported as the legacy fallback.
-        v8path = dev_env.get_value('PLATFORM_PATH') or _find_project_v8path()
+        # .v8-project.json (the matching database record's v8path, then the root).
+        v8path = dev_env.get_value('PLATFORM_PATH')
+        if not v8path and db_record:
+            v8path = db_record.get('v8path') or ""
+        if not v8path:
+            v8path = _find_project_v8path()
     if not v8path:
         if os.name == "nt":
             candidates = (
@@ -137,11 +236,14 @@ def main():
                         help="Extra ibcmd arguments, --key=value form "
                              "(comma-separated or repeated). Use -Flag=value to pass them.")
     args = parser.parse_args()
+    args.InfoBasePath = resolve_infobase_path(args.InfoBasePath)
+    db_record = find_project_db(args.InfoBasePath, args.InfoBaseServer, args.InfoBaseRef)
     engine = "1cv8"  # this tool never dispatches to ibcmd
     extra_args = platform_args.resolve_extra_args(
         engine, args.AdditionalV8Arguments, args.AdditionalIbcmdArguments)
+    reject_batch_commands(extra_args, engine)
 
-    v8path = resolve_v8path(args.V8Path, args.ClientKind)
+    v8path = resolve_v8path(args.V8Path, args.ClientKind, db_record)
 
     # --- Validate connection ---
     if not args.InfoBasePath and (not args.InfoBaseServer or not args.InfoBaseRef):

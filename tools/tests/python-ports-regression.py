@@ -5,7 +5,7 @@ The toolchain of that skill is PowerShell-only, so a Linux / macOS install
 receives tools it cannot execute. The fix is to ship each tool twice - a
 PowerShell script for Windows and a Python port next to it - vendored from
 Nikolay-Shirokov/cc-1c-skills (MIT) at the commit the PowerShell family was
-synced from: ecd289fe11733028d87b55284ea9fb5feff8f513.
+synced from: 29a3a9e46c6ecaa6d2d2baf4c00b8a7dc511a89e.
 
 This file is the regression net for that runtime. It currently covers the first
 ported tool, ``remove-form`` - a tool that deletes files, so its contract is
@@ -49,6 +49,7 @@ Usage::
 
     python -B tools/tests/python-ports-regression.py
     python -B tools/tests/python-ports-regression.py --python-only
+    python -B tools/tests/python-ports-regression.py --strict
     python -B tools/tests/python-ports-regression.py --filter 'remove-form*'
     python -B tools/tests/python-ports-regression.py --keep-work-dir
 """
@@ -102,7 +103,24 @@ class CaseFailure(Exception):
 
 class CaseSkipped(Exception):
     """Raised when a case needs a runtime the machine does not have (e.g. a
-    PowerShell host on a bare Linux container). Reported, never fatal."""
+    PowerShell host on a bare Linux container). Reported, never fatal - except
+    under ``--strict`` for a missing PowerShell host, see below."""
+
+
+class PowerShellHostMissing(CaseSkipped):
+    """A case skipped because neither pwsh nor powershell.exe is on PATH.
+
+    Legitimate on the Linux job (which runs ``--python-only`` anyway); on the
+    Windows job it means the PowerShell parity and packaging gates silently did
+    not run, so ``--strict`` turns it into a failure."""
+
+
+POWERSHELL_HOST_MISSING = "no PowerShell host on PATH (pwsh / powershell.exe)"
+
+
+def is_powershell_host_skip(exc):
+    """Typed skip, or the message of a case that still raises the plain class."""
+    return isinstance(exc, PowerShellHostMissing) or str(exc).startswith("no PowerShell host")
 
 
 CASES: list[tuple[str, "callable", bool]] = []
@@ -223,7 +241,7 @@ def find_powershell_host():
 def run_powershell_tool(script, tool_args, work_dir):
     host = find_powershell_host()
     if not host:
-        raise CaseSkipped("no PowerShell host on PATH (pwsh / powershell.exe)")
+        raise PowerShellHostMissing(POWERSHELL_HOST_MISSING)
     proc = subprocess.run(
         [host, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, *tool_args],
         cwd=work_dir,
@@ -1684,8 +1702,19 @@ def _(work):
     with open(input_file, "wb") as handle:
         handle.write(b"x")
     epf_root = os.path.join(work, "Epf.xml")
+    # A minimal VALID external data processor: epf-build canonically refuses any other XML,
+    # so a non-EPF fixture would only prove the refusal, not the batch verdict.
     with open(epf_root, "w", encoding="utf-8") as handle:
-        handle.write("<x/>")
+        handle.write(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" '
+            'xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.17">\n'
+            '\t<ExternalDataProcessor uuid="c3831ec8-d8d5-4f93-8a22-f9bfae07327f">\n'
+            '\t\t<Properties><Name>Epf</Name><Synonym/><Comment/></Properties>\n'
+            '\t\t<ChildObjects/>\n'
+            '\t</ExternalDataProcessor>\n'
+            '</MetaDataObject>\n')
     # tool, its arguments in a sandbox, whether it must produce an output
     tools = (
         ("1c-db-ops", "db-dump-cf", lambda s: ["-OutputFile", os.path.join(s, "out.cf")], True),
@@ -2046,11 +2075,19 @@ def _(work):
         ("main-table", '\t\t\t<Settings xsi:type="DynamicList">\n\t\t\t\t<MainTable>Catalog.Товары</MainTable>\n\t\t\t</Settings>\n', 0),
         ("query", '\t\t\t<Settings xsi:type="DynamicList">\n\t\t\t\t<QueryText>ВЫБРАТЬ 1</QueryText>\n\t\t\t</Settings>\n', 0),
     )
+    # PS v1.42 Check 13 (form-validate.ps1:1071) refuses a `cfg:` value whose prefix is not
+    # declared: the platform cannot read the file at all (XDTO). form-add declares it; this
+    # hand-written fixture must too, or the DynamicList diagnostic is masked by a Check 13 error.
+    head = FORM_HEAD.replace(
+        'xmlns:xsi=',
+        'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi=', 1)
     for label, settings, expected in cases:
         form = os.path.join(work, f"{label}.xml")
         with open(form, "w", encoding="utf-8") as handle:
-            handle.write(FORM_HEAD + FORM_BAR + "\t<ChildItems/>\n" + attr.replace("{settings}", settings) + "</Form>\n")
+            handle.write(head + FORM_BAR + "\t<ChildItems/>\n" + attr.replace("{settings}", settings) + "</Form>\n")
         run = run_python_tool(FORM_VALIDATE_PY, ["-FormPath", form], work)
+        assert_true("13. Type 'cfg:DynamicList'" not in run["stdout"],
+                    f"{label}: the fixture must declare xmlns:cfg: {run['stdout'][-400:]}")
         flagged = "DynamicList has neither MainTable nor QueryText" in run["stdout"]
         assert_equal(bool(expected), flagged, f"{label}: DynamicList error reported = {flagged}\n{run['stdout'][-400:]}")
         assert_equal(expected, 1 if run["exit_code"] else 0, f"{label}: exit code {run['exit_code']}")
@@ -2058,9 +2095,11 @@ def _(work):
 
 @case("form-validate: version, owner type, folder type, handlers and conversion context")
 def _(work):
-    """form-validate v1.10 checks 1, 12, 12b, 13 and 14 on a form-add scaffold - the
+    """form-validate v1.42 checks 12, 14, 22, 28 and 29 on a form-add scaffold - the
     Python side of the metadata-tools-regression.ps1 case, plus the Description
-    binding, context, directive and arity diagnostics."""
+    binding, context, directive and arity diagnostics (PS: form-validate.ps1:2546 missing
+    handler is an error; :2593 duplicate; :2601/:2615 directive and arity; :2887/:2899
+    owner and Description; :2963 conversion; :1108 version vs descriptor)."""
     copy_fixture("config-dump", work)
     target = os.path.join(work, "Catalogs", "TestCatalog.xml")
     forms_dir = os.path.join(work, "Catalogs", "TestCatalog", "Forms")
@@ -2089,12 +2128,15 @@ def _(work):
     assert_true("[WARN]" not in text, f"a matching handler was warned about: {text}")
 
     code, text = validate(with_event, "&AtClient\nProcedure Unrelated()\nEndProcedure\n")
-    assert_equal(0, code, f"a missing handler must stay a warning: {text}")
-    assert_true(re.search(r"\[WARN\]\s+13\..*not found", text), f"no warning for a missing handler: {text}")
+    # PS v1.42 Check 22 reports a binding without its procedure as an error (2546).
+    assert_true(code != 0, f"a missing handler was accepted: {text}")
+    assert_true(re.search(r"\[ERROR\] 22\. Form event 'OnOpen': handler 'OnOpenHandler' not found in the form module", text),
+                f"no error for a missing handler: {text}")
 
     code, text = validate(with_event, client_handler + "\n" + client_handler)
     assert_true(code != 0, f"a duplicate handler was accepted: {text}")
-    assert_true(re.search(r"\[ERROR\] 13\..*declared 2 times in Module\.bsl \(lines 2, 6\)", text), f"no error for a duplicate handler: {text}")
+    assert_true(re.search(r"\[ERROR\] 22\. Handler 'OnOpenHandler' is declared 2 times in the form module \(lines 2, 6\)", text),
+                f"no error for a duplicate handler: {text}")
 
     for module, expected in (
             ("Procedure OnOpenHandler(Cancel)\nEndProcedure\n", "has no compilation directive"),
@@ -2111,7 +2153,7 @@ def _(work):
     conversion = "\n&AtClient\nProcedure Convert()\n\tValue = FormAttributeToValue(\"Object\");\nEndProcedure\n"
     code, text = validate(with_event, client_handler + conversion)
     assert_true(code != 0, f"a client-side FormAttributeToValue was accepted: {text}")
-    assert_true(re.search(r"\[ERROR\] 14\. Module\.bsl line 7: FormAttributeToValue in 'Convert' compiled &НаКлиенте", text),
+    assert_true(re.search(r"\[ERROR\] 29\. Module\.bsl line 7: FormAttributeToValue in 'Convert' compiled &НаКлиенте", text),
                 f"no error for a client-side conversion: {text}")
     code, text = validate(with_event, client_handler + conversion.replace("&AtClient", "&AtServer"))
     assert_equal(0, code, f"a server-side FormAttributeToValue was rejected: {text}")
@@ -2119,13 +2161,15 @@ def _(work):
     assert_equal(0, code, f"a commented-out conversion was reported: {text}")
 
     code, text = validate(pristine.replace('version="2.17"', 'version="2.20"', 1), "")
-    assert_true(code != 0, f"a Form.xml version different from Configuration.xml was accepted: {text}")
-    assert_true("differs from Configuration.xml (2.17)" in text, f"no version diagnostic: {text}")
+    # PS v1.42 Check 14 compares the body with its Forms/<Name>.xml descriptor (1108).
+    assert_true(code != 0, f"a Form.xml version different from its descriptor was accepted: {text}")
+    assert_true("14. Format version 2.20 differs from the form descriptor Main.xml (2.17)" in text,
+                f"no version diagnostic: {text}")
 
     code, text = validate(pristine.replace("cfg:CatalogObject.TestCatalog", "cfg:CatalogObject.OtherCatalog"), "")
     assert_true(code != 0, f"the default object form with a foreign main attribute was accepted: {text}")
-    assert_true("[ERROR] 12b. Main attribute" in text and "DefaultObjectForm of Catalog.TestCatalog" in text,
-                f"no 12b diagnostic: {text}")
+    assert_true("[ERROR] 28. Main attribute" in text and "DefaultObjectForm of Catalog.TestCatalog" in text,
+                f"no 28 diagnostic: {text}")
 
     folder_attr = ('\t<Attribute name="Extra" id="2">\n\t\t\t<Type>\n\t\t\t\t<v8:Type>cfg:Catalogs.TestCatalog</v8:Type>'
                    '\n\t\t\t</Type>\n\t\t</Attribute>\n\t</Attributes>')
@@ -2139,12 +2183,12 @@ def _(work):
                              '\n\t\t\t<ContextMenu name="NameContextMenu" id="2"/>\n\t\t\t<ExtendedTooltip name="NameExtendedTooltip" id="3"/>'
                              '\n\t\t</InputField>\n\t</ChildItems>', 1)
     code, text = validate(bound, "")
-    assert_true("12b. 'Объект.Description' is bound" not in text, f"a Description of length 25 was refused: {text}")
+    assert_true("28. 'Объект.Description' is bound" not in text, f"a Description of length 25 was refused: {text}")
     catalog = file_facts(target)["text"]
     with open(target, "w", encoding="utf-8", newline="") as handle:
         handle.write(catalog.replace("<DescriptionLength>25</DescriptionLength>", "<DescriptionLength>0</DescriptionLength>", 1))
     code, text = validate(bound, "")
-    assert_true(code != 0 and "12b. 'Объект.Description' is bound, but Catalog.TestCatalog has DescriptionLength=0" in text,
+    assert_true(code != 0 and "28. 'Объект.Description' is bound, but Catalog.TestCatalog has DescriptionLength=0" in text,
                 f"a zero-length Description binding was accepted: {text}")
     with open(target, "w", encoding="utf-8", newline="") as handle:
         handle.write(catalog)
@@ -2193,6 +2237,9 @@ def _(work):
 
 @case("form-validate: a button or command Representation outside its own enumeration is an error (15)")
 def _(work):
+    """PS v1.42 Check 15: values are compared case-sensitively (1951), the diagnostic names
+    the node as `Button '…'` (1906), another case is an error with the canonical spelling
+    (1935), and a value from the neighbouring enum is refused with `use '…'` (1941)."""
     def form_with(button_repr, command_repr):
         return (FORM_HEAD + FORM_BAR
                 + '\t<ChildItems>\n\t\t<Button name="Кнопка" id="1">\n\t\t\t<Type>UsualButton</Type>\n'
@@ -2201,15 +2248,20 @@ def _(work):
                 + '\t\t\t<ExtendedTooltip name="КнопкаРасширеннаяПодсказка" id="2"/>\n\t\t</Button>\n\t</ChildItems>\n'
                 + '\t<Commands>\n\t\t<Command name="Команда" id="1">\n\t\t\t<Action>КомандаОбработка</Action>\n'
                 + f'\t\t\t<Representation>{command_repr}</Representation>\n\t\t</Command>\n\t</Commands>\n</Form>\n')
-    for label, b, c, expected in (("valid", "PictureAndText", "TextPicture", []),
-                                  ("swapped", "TextPicture", "PictureAndText", ["[Button] 'Кнопка'", "[Command] 'Команда'"]),
-                                  ("case", "pictureandtext", "Auto", [])):
+    for label, b, c, expected, exit_code in (
+            ("valid", "PictureAndText", "TextPicture", [], 0),
+            ("swapped", "TextPicture", "PictureAndText", ["Button 'Кнопка'", "Command 'Команда'"], 1),
+            ("case", "pictureandtext", "Auto", ["Button 'Кнопка'"], 1)):
         path = os.path.join(work, f"{label}.xml")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(form_with(b, c))
         run = run_python_tool(FORM_VALIDATE_PY, ["-FormPath", path], work)
-        found = re.findall(r"\[ERROR\] 15\. (\[\w+\] '[^']+')", run["stdout"])
+        found = re.findall(r"\[ERROR\] 15\. ((?:Button|Command) '[^']+')", run["stdout"])
         assert_equal(expected, found, f"{label}: {run['stdout'][-500:]}")
+        assert_equal(exit_code, 1 if run["exit_code"] else 0, f"{label}: exit code {run['exit_code']}")
+    case_run = run_python_tool(FORM_VALIDATE_PY, ["-FormPath", os.path.join(work, "case.xml")], work)
+    assert_true("wrong case, the platform will not load it; use 'PictureAndText'" in case_run["stdout"],
+                f"no canonical wrong-case diagnostic: {case_run['stdout'][-500:]}")
 
 
 @case("cfe-borrow: a multi-line text keeps its bytes in the BaseForm copy")
@@ -2418,12 +2470,12 @@ META_COMPILE_FIXTURES = os.path.join(FIXTURES_DIR, "meta-compile")
 NEW_ENUM_NAME = "Доки_ТипыОшибокОтправкиЭПД"
 
 
-def run_meta_compile(work, definition):
+def run_meta_compile(work, definition, *extra):
     """A full meta-compile run against the shared config-dump fixture."""
     shutil.copyfile(os.path.join(META_COMPILE_FIXTURES, definition), os.path.join(work, definition))
     return run_python_tool(
         META_COMPILE_PY,
-        ["-JsonPath", os.path.join(work, definition), "-OutputDir", work],
+        ["-JsonPath", os.path.join(work, definition), "-OutputDir", work, *extra],
         work,
     )
 
@@ -2566,23 +2618,41 @@ def _(work):
                  "kind order in ChildObjects")
 
 
-@case("meta-compile: re-registering the same object is a no-op")
+@case("meta-compile: a repeated compile refuses without -Force; a forced rebuild keeps one registration")
 def _(work):
     copy_fixture("config-dump", work)
     write_dev_env_file(work, "NEW_OBJECT_POSITION=byName\n")
     config_xml = os.path.join(work, "Configuration.xml")
+    object_xml = os.path.join(work, "Enums", NEW_ENUM_NAME + ".xml")
 
     first = run_meta_compile(work, "new-enum.json")
     assert_equal(0, first["exit_code"], f"first meta-compile exit code (stderr: {first['stderr']})")
     after_first = file_facts(config_xml)
+    object_first = file_facts(object_xml)
 
-    second = run_meta_compile(work, "new-enum.json")
-    assert_equal(0, second["exit_code"], f"second meta-compile exit code (stderr: {second['stderr']})")
-    after_second = file_facts(config_xml)
+    # Canonical meta-compile.ps1 v1.130 (5511-5514): an existing object is refused
+    # without -Force, before any write. The whole tree must stay byte-identical.
+    refused = run_meta_compile(work, "new-enum.json")
+    assert_equal(1, refused["exit_code"],
+                 f"an existing object was recompiled without -Force (stderr: {refused['stderr']})")
+    assert_true("already exists" in refused["stderr"] and "-Force" in refused["stderr"],
+                f"the refusal does not name the canonical contract: {refused['stderr']}")
+    assert_equal(after_first["sha"], file_facts(config_xml)["sha"],
+                 "a refused recompile changed Configuration.xml")
+    assert_equal(object_first["sha"], file_facts(object_xml)["sha"],
+                 "a refused recompile changed the object XML")
 
-    names = [name for _, name in childobject_entries(after_second["text"])]
-    assert_equal(1, names.count(NEW_ENUM_NAME), "object registered twice")
-    assert_equal(after_first["sha"], after_second["sha"], "second run rewrote Configuration.xml")
+    # -Force (5744-5746) replaces the object deliberately; the registration stays single.
+    forced = run_meta_compile(work, "new-enum.json", "-Force")
+    assert_equal(0, forced["exit_code"], f"forced meta-compile exit code (stderr: {forced['stderr']})")
+    assert_true("уже существует" in forced["stderr"],
+                f"a forced rebuild did not warn about the replacement: {forced['stderr']}")
+    names = [name for _, name in childobject_entries(file_facts(config_xml)["text"])]
+    assert_equal(1, names.count(NEW_ENUM_NAME), "a forced rebuild duplicated the registration")
+    assert_equal(after_first["sha"], file_facts(config_xml)["sha"],
+                 "a forced rebuild rewrote Configuration.xml")
+    assert_true(object_first["sha"] != file_facts(object_xml)["sha"],
+                "a forced rebuild did not replace the object XML")
 
 
 # ------------------------------------------- metadata-address / invoke-1c-edit
@@ -2766,7 +2836,7 @@ def _(work):
 # ---------------------------------------------------------------- licensing
 
 UPSTREAM_NOTICE_REL = "content/skills/1c-metadata-manage/NOTICE.md"
-UPSTREAM_PIN = "ecd289fe11733028d87b55284ea9fb5feff8f513"
+UPSTREAM_PIN = "29a3a9e46c6ecaa6d2d2baf4c00b8a7dc511a89e"
 
 
 @case("remove-form safety parity: PowerShell refuses the same names and paths", needs_powershell=True)
@@ -2898,6 +2968,9 @@ def _(work):
     assert_true("windows-latest" in text, "the workflow lost its Windows PowerShell parity job")
     assert_true("--python-only" in text,
                 "the Linux job does not skip the PowerShell-bound cases (--python-only)")
+    assert_true('python-ports-regression.py" --strict' in text,
+                "the Windows job does not run the suite with --strict, so a missing "
+                "PowerShell host would skip the parity gates and still pass")
     assert_true("python -B" in text or "python3 -B" in text,
                 "the workflow runs Python without -B, so CI writes __pycache__ into the tree")
     assert_true("lxml" in text, "the workflow never installs the lxml dependency of the ports")
@@ -2923,7 +2996,7 @@ def _(work):
     that rots silently. Install into a clean project and check the real output."""
     host = find_powershell_host()
     if not host:
-        raise CaseSkipped("no PowerShell host on PATH (pwsh / powershell.exe)")
+        raise PowerShellHostMissing(POWERSHELL_HOST_MISSING)
 
     project = os.path.join(work, "project")
     os.makedirs(project, exist_ok=True)
@@ -2986,15 +3059,16 @@ def _(work):
 
 # ---------------------------------------------------------------- form-compile: events
 #
-# Upstream accepts three spellings of the same thing and silently drops one of
-# them: a standalone ``handlers`` map compiles happily and produces no event at
-# all, and ``OnEditEnd`` is misspelled in the suffix map, so its auto-named
-# handler falls through to the literal fallback. Neither defect shows up in an
-# exit code or in "the form loads" - only the emitted XML shows them, so every
-# case below asserts on parsed ``Table/Events/Event`` pairs.
+# A conventional handler name is the list form ``"events": ["OnEditEnd"]``.
+# ``null`` inside an events object is refused: unbind belongs to form-edit.
+# A standalone ``handlers`` map is compiled. The auto-name must be the catalog
+# spelling, not the literal English event name. The cases assert on parsed
+# ``Table/Events/Event`` pairs, not on the exit code alone.
 
 FORM_DSL_AUTO_ACTIVATE = "ТПриАктивизацииСтроки"
 FORM_DSL_AUTO_EDITEND = "ТПриОкончанииРедактирования"
+FORM_DSL_AUTO_SELECTION = "ТВыбор"
+FORM_DSL_AUTO_DRAGEND = "ТОкончаниеПеретаскивания"
 FORM_DSL_TABLE = "Т"
 
 # name -> (element keys, expected [(event, handler)] in the compiled Form.xml)
@@ -3007,10 +3081,14 @@ EVENT_ACCEPTED = OrderedDict((
                              [("OnActivateRow", "TActivate")])),
     ("on only, auto-named", ({"on": ["OnActivateRow"]},
                              [("OnActivateRow", FORM_DSL_AUTO_ACTIVATE)])),
-    ("events with a null handler", ({"events": {"OnActivateRow": None}},
-                                    [("OnActivateRow", FORM_DSL_AUTO_ACTIVATE)])),
-    ("OnEditEnd auto-name", ({"events": {"OnEditEnd": None}},
+    ("events list, auto-named", ({"events": ["OnActivateRow"]},
+                                 [("OnActivateRow", FORM_DSL_AUTO_ACTIVATE)])),
+    ("OnEditEnd auto-name", ({"events": ["OnEditEnd"]},
                              [("OnEditEnd", FORM_DSL_AUTO_EDITEND)])),
+    ("Selection auto-name", ({"events": ["Selection"]},
+                             [("Selection", FORM_DSL_AUTO_SELECTION)])),
+    ("DragEnd auto-name", ({"events": ["DragEnd"]},
+                           [("DragEnd", FORM_DSL_AUTO_DRAGEND)])),
 ))
 
 # name -> element keys that must be refused with a non-zero exit and no output file
@@ -3018,7 +3096,9 @@ EVENT_REFUSED = OrderedDict((
     ("events and on together", {"events": {"OnActivateRow": "A"}, "on": ["OnActivateRow"]}),
     ("events and handlers together", {"events": {"OnActivateRow": "A"},
                                       "handlers": {"OnActivateRow": "A"}}),
+    ("null inside an events object", {"events": {"OnActivateRow": None}}),
     ("an unknown event name", {"events": {"OnEndEdit": None}}),
+    ("the obsolete Drop key", {"events": {"Drop": None}}),
     ("a handlers key absent from on", {"on": ["OnActivateRow"], "handlers": {"OnEditEnd": "X"}}),
 ))
 
@@ -3268,6 +3348,141 @@ def _(work):
     assert_true("3" in run["stderr"], f"the child exit code is not reported: {run['stderr'][-400:]}")
 
 
+# A minimal external data processor / report root: meta-validate does not know these
+# types (upstream #108), epf-validate does - and this package ships its Python runtime
+# (`1c-epf-validate/scripts/epf-validate.py`), which the Python meta-edit runs itself.
+EPF_ROOT_XML = (
+    '﻿<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" '
+    'xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" '
+    'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.17">\n'
+    '\t<ExternalDataProcessor uuid="38b3aeb1-20a1-4867-9dae-6dde58168dd3">\n'
+    '\t\t<InternalInfo>\n'
+    '\t\t\t<xr:ContainedObject>\n'
+    '\t\t\t\t<xr:ClassId>c3831ec8-d8d5-4f93-8a22-f9bfae07327f</xr:ClassId>\n'
+    '\t\t\t\t<xr:ObjectId>0e2629f7-57de-49fc-9d0c-6a39ad2fce15</xr:ObjectId>\n'
+    '\t\t\t</xr:ContainedObject>\n'
+    '\t\t\t<xr:GeneratedType name="ExternalDataProcessorObject.RegrEpf" category="Object">\n'
+    '\t\t\t\t<xr:TypeId>68e05431-464d-4e3d-80f5-8ab80545e042</xr:TypeId>\n'
+    '\t\t\t\t<xr:ValueId>3ef72aaf-1d5d-468b-bbff-0260dd8d0fca</xr:ValueId>\n'
+    '\t\t\t</xr:GeneratedType>\n'
+    '\t\t</InternalInfo>\n'
+    '\t\t<Properties>\n'
+    '\t\t\t<Name>RegrEpf</Name>\n'
+    '\t\t\t<Synonym/>\n'
+    '\t\t\t<Comment/>\n'
+    '\t\t\t<DefaultForm/>\n'
+    '\t\t\t<AuxiliaryForm/>\n'
+    '\t\t</Properties>\n'
+    '\t\t<ChildObjects/>\n'
+    '\t</ExternalDataProcessor>\n'
+    '</MetaDataObject>\n')
+
+# The same minimal object as an external report: epf-validate auto-detects the kind by
+# the root element and its class id, so the local validator must accept both.
+ERF_ROOT_XML = (EPF_ROOT_XML
+                .replace("ExternalDataProcessor", "ExternalReport")
+                .replace("c3831ec8-d8d5-4f93-8a22-f9bfae07327f",
+                         "e41aff26-25cf-4bb6-b6c1-3f478a75f374"))
+
+
+def external_target(work, name, kind="ExternalDataProcessor"):
+    root_xml = EPF_ROOT_XML if kind == "ExternalDataProcessor" else ERF_ROOT_XML
+    directory = os.path.join(work, name)
+    os.makedirs(os.path.join(directory, "RegrEpf", "Ext"))
+    with open(os.path.join(directory, "RegrEpf", "Ext", "ObjectModule.bsl"), "wb") as handle:
+        handle.write(b"\xef\xbb\xbf")
+    target = os.path.join(directory, "RegrEpf.xml")
+    with open(target, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(root_xml)
+    return directory, target
+
+
+def run_python_tool_without_path(script, tool_args, work_dir):
+    """Run a Python entry point with PATH emptied: no pwsh / powershell may be found."""
+    env = dict(os.environ)
+    env["PATH"] = ""
+    proc = subprocess.run(
+        [sys.executable, "-B", script, *tool_args],
+        cwd=work_dir, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", env=env)
+    return {"exit_code": proc.returncode, "stdout": proc.stdout or "", "stderr": proc.stderr or ""}
+
+
+@case("meta-edit: an external data processor / report is edited through the local Python validator without a PowerShell host")
+def _(work):
+    """The Python port validates EPF / ERF with the shipped epf-validate.py under its own
+    interpreter: PATH holds no pwsh / powershell, and the edit must still succeed and be
+    checked. This is the local contract that replaces the upstream pwsh-only refusal."""
+    for kind in ("ExternalDataProcessor", "ExternalReport"):
+        directory, target = external_target(work, "external-no-host-" + kind, kind)
+        run = run_python_tool_without_path(
+            META_EDIT_PY,
+            ["-ObjectPath", target, "-Operation", "add-attribute", "-Value", "RegrFlag: Boolean"],
+            directory)
+        combined = run["stdout"] + run["stderr"]
+        assert_equal(0, run["exit_code"],
+                     f"{kind}: edit without a PowerShell host: {combined[-600:]}")
+        assert_true("--- Running epf-validate ---" in combined,
+                    f"{kind}: the local validator did not run: {combined[-400:]}")
+        assert_true("Running meta-validate" not in combined and "Unrecognized" not in combined,
+                    f"{kind}: the external object went to the wrong validator: {combined[-400:]}")
+        assert_true("<Name>RegrFlag</Name>" in file_facts(target)["text"],
+                    f"{kind}: the attribute was not added")
+
+
+@case("meta-edit: a missing Python epf-validate is refused before the external object is written")
+def _(work):
+    """Only the Python runtime is the contract: removing epf-validate.py must refuse the run
+    before the first write, even though epf-validate.ps1 sits next to it - no PowerShell
+    fallback, no [SKIP], and the object file stays byte-identical."""
+    root = broken_skill_tree(
+        work, "skill-no-epf-validator",
+        lambda r: os.remove(os.path.join(r, "1c-epf-validate", "scripts", "epf-validate.py")))
+    directory, target = external_target(work, "epf-no-python-validator")
+    before = snapshot_tree(directory)
+    run = run_python_tool(
+        os.path.join(root, "1c-meta-edit", "scripts", "meta-edit.py"),
+        ["-ObjectPath", target, "-Operation", "add-attribute", "-Value", "RegrFlag: Boolean"],
+        directory)
+    assert_true(run["exit_code"] != 0,
+                f"a missing Python validator exited 0 (stdout: {run['stdout'][-400:]})")
+    assert_tree_identical(before, snapshot_tree(directory), "EPF edit with no Python validator")
+    assert_true("epf-validate" in run["stderr"],
+                f"the refusal does not name epf-validate: {run['stderr'][-400:]}")
+    assert_true("[SKIP]" not in run["stdout"] + run["stderr"],
+                "a missing validator is still degraded to a [SKIP] instead of a refusal")
+    assert_true("RegrFlag" not in file_facts(target)["text"],
+                "the refused edit was written anyway")
+
+
+@case("meta-edit: a failing epf-validate propagates its non-zero exit for an external object")
+def _(work):
+    """The edit is written before the check runs; a validator that reports errors makes the
+    run non-zero with the child's code, so it can never be summarized as success."""
+    def break_validator(root):
+        stub = os.path.join(root, "1c-epf-validate", "scripts", "epf-validate.py")
+        with open(stub, "w", encoding="utf-8") as handle:
+            handle.write("import sys\nprint('stub epf-validate: refusing')\nsys.exit(3)\n")
+
+    root = broken_skill_tree(work, "skill-failing-epf-validator", break_validator)
+    directory, target = external_target(work, "epf-failing-validator")
+    run = run_python_tool(
+        os.path.join(root, "1c-meta-edit", "scripts", "meta-edit.py"),
+        ["-ObjectPath", target, "-Operation", "add-attribute", "-Value", "RegrFlag: Boolean"],
+        directory)
+    combined = run["stdout"] + run["stderr"]
+    assert_true(run["exit_code"] != 0,
+                f"a failing validator was summarized as success (stdout: {run['stdout'][-400:]})")
+    assert_equal(3, run["exit_code"], f"the child exit code was not propagated: {run['exit_code']}")
+    assert_true("--- Running epf-validate ---" in combined,
+                f"the validator banner never appeared: {combined[-400:]}")
+    assert_true("3" in run["stderr"], f"the child exit code is not reported: {run['stderr'][-400:]}")
+    assert_true("<Name>RegrFlag</Name>" in file_facts(target)["text"],
+                "the edit was not written before the check ran")
+
+
 @case("meta-edit auto-validation parity: PowerShell runs the validator, never prints [SKIP]",
       needs_powershell=True)
 def _(work):
@@ -3316,6 +3531,218 @@ def inject_child(target, block):
     text = text.replace("</ChildObjects>", block.replace("\n", eol) + "\t\t</ChildObjects>", 1)
     with open(target, "wb") as handle:
         handle.write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
+
+
+INLINE_FORM_VALID = (
+    '\t\t\t<Form uuid="11111111-1111-1111-1111-111111111111">\n'
+    "\t\t\t\t<Properties>\n"
+    "\t\t\t\t\t<Name>TestForm</Name>\n"
+    "\t\t\t\t\t<FormType>Managed</FormType>\n"
+    "\t\t\t\t\t<Comment>inline</Comment>\n"
+    "\t\t\t\t</Properties>\n"
+    "\t\t\t</Form>\n"
+)
+
+INLINE_FORM_NO_UUID = (
+    "\t\t\t<Form>\n"
+    "\t\t\t\t<Properties>\n"
+    "\t\t\t\t\t<Name>TestForm</Name>\n"
+    "\t\t\t\t\t<FormType>Managed</FormType>\n"
+    "\t\t\t\t</Properties>\n"
+    "\t\t\t</Form>\n"
+)
+
+INLINE_FORM_ORDINARY = (
+    '\t\t\t<Form uuid="11111111-1111-1111-1111-111111111111">\n'
+    "\t\t\t\t<Properties>\n"
+    "\t\t\t\t\t<Name>TestForm</Name>\n"
+    "\t\t\t\t\t<FormType>Ordinary</FormType>\n"
+    "\t\t\t\t</Properties>\n"
+    "\t\t\t</Form>\n"
+)
+
+FORM_DESCRIPTOR_TEMPLATE = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.17">'
+    '<Form uuid="%s"><Properties><Name>%s</Name>'
+    "<FormType>Managed</FormType></Properties></Form></MetaDataObject>\n"
+)
+
+FORM_BODY_VALID = (
+    '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.17">'
+    '<AutoCommandBar id="1"/></Form>'
+)
+
+
+def write_inline_payload(directory, name="TestForm", sidecar_uuid="22222222-2222-2222-2222-222222222222",
+                         descriptor=None, body=FORM_BODY_VALID, write_body=True):
+    forms = os.path.join(directory, "Catalogs", "TestCatalog", "Forms")
+    os.makedirs(os.path.join(forms, name, "Ext"), exist_ok=True)
+    if descriptor is None:
+        descriptor = FORM_DESCRIPTOR_TEMPLATE % (sidecar_uuid, name)
+    with open(os.path.join(forms, name + ".xml"), "w", encoding="utf-8") as handle:
+        handle.write(descriptor)
+    if write_body:
+        with open(os.path.join(forms, name, "Ext", "Form.xml"), "w",
+                  encoding="utf-8") as handle:
+            handle.write(body)
+
+
+def assert_form_check_ok(script, runner, directory, target, what):
+    run = runner(script, ["-ObjectPath", target], directory)
+    combined = run["stdout"] + run["stderr"]
+    assert_equal(0, run["exit_code"], f"{what}: the validator refused\n{combined[-600:]}")
+    assert_true("Validation OK" in combined,
+                f"{what}: no success summary\n{combined[-600:]}")
+
+
+@case("meta-validate: a complete Managed inline descriptor with payload is accepted (6a)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-valid")
+    inject_child(target, INLINE_FORM_VALID)
+    write_inline_payload(directory)
+    assert_form_check_ok(META_VALIDATE_PY, run_python_tool, directory, target,
+                         "complete Managed inline descriptor")
+
+
+@case("meta-validate: inline and sidecar uuids are independent (6a)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-uuid-independent")
+    inject_child(target, INLINE_FORM_VALID)
+    write_inline_payload(directory, sidecar_uuid="33333333-3333-3333-3333-333333333333")
+    assert_form_check_ok(META_VALIDATE_PY, run_python_tool, directory, target,
+                         "inline and sidecar uuid independence")
+
+
+@case("meta-validate: an inline descriptor with an unsafe name is rejected (6a)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-unsafe-name")
+    unsafe = INLINE_FORM_VALID.replace(
+        "<Name>TestForm</Name>", "<Name>../TestForm</Name>")
+    inject_child(target, unsafe)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6a.", "inline descriptor with unsafe name")
+
+
+@case("meta-validate: a Managed inline descriptor without uuid is rejected (6a)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-no-uuid")
+    inject_child(target, INLINE_FORM_NO_UUID)
+    write_inline_payload(directory)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6a.", "inline descriptor without uuid")
+
+
+@case("meta-validate: an inline Ordinary descriptor with full payload is rejected (6a)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-ordinary")
+    inject_child(target, INLINE_FORM_ORDINARY)
+    write_inline_payload(directory)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6a.", "inline Ordinary descriptor")
+
+
+@case("meta-validate: an inline body with a DOCTYPE is rejected (6c)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-dtd-body")
+    inject_child(target, INLINE_FORM_VALID)
+    body = ('<!DOCTYPE Form [<!ENTITY x "y">]>'
+            '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.17">&x;</Form>')
+    write_inline_payload(directory, body=body)
+    before = snapshot_tree(directory)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6c.", "inline body with a DOCTYPE")
+    assert_tree_identical(before, snapshot_tree(directory), "rejected inline body DOCTYPE")
+
+
+@case("meta-validate: an inline sidecar with a DOCTYPE is rejected (6c)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-dtd-sidecar")
+    inject_child(target, INLINE_FORM_VALID)
+    sidecar = ('<?xml version="1.0" encoding="UTF-8"?>'
+               '<!DOCTYPE MetaDataObject [<!ENTITY x "y">]>'
+               '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.17">'
+               '<Form uuid="22222222-2222-2222-2222-222222222222"><Properties>'
+               '<Name>TestForm</Name></Properties></Form></MetaDataObject>')
+    write_inline_payload(directory, descriptor=sidecar)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6c.", "inline sidecar with a DOCTYPE")
+
+
+@case("meta-validate: an inline body root in a foreign namespace is rejected (6c)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-foreign-body")
+    inject_child(target, INLINE_FORM_VALID)
+    write_inline_payload(directory,
+                         body='<Form xmlns="urn:foreign" version="2.17"/>')
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6c.", "inline body in a foreign namespace")
+
+
+@case("meta-validate: an inline sidecar root that is not MetaDataObject is rejected (6c)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-wrong-root")
+    inject_child(target, INLINE_FORM_VALID)
+    wrong = ('<?xml version="1.0" encoding="UTF-8"?>'
+             '<Wrong xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.17">'
+             '<Form uuid="22222222-2222-2222-2222-222222222222"><Properties>'
+             '<Name>TestForm</Name></Properties></Form></Wrong>')
+    write_inline_payload(directory, descriptor=wrong)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6c.", "inline sidecar root that is not MetaDataObject")
+
+
+@case("meta-validate: a Managed inline descriptor without its sidecar is rejected (6b)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-no-sidecar")
+    inject_child(target, INLINE_FORM_VALID)
+    forms = os.path.join(directory, "Catalogs", "TestCatalog", "Forms")
+    os.makedirs(forms, exist_ok=True)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6b.", "inline descriptor without sidecar")
+
+
+@case("meta-validate: a Managed inline descriptor without its body is rejected (6b)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-no-body")
+    inject_child(target, INLINE_FORM_VALID)
+    write_inline_payload(directory, write_body=False)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6b.", "inline descriptor without body")
+
+
+@case("meta-validate: a Managed inline descriptor with a wrong sidecar is rejected (6c)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-wrong-sidecar")
+    inject_child(target, INLINE_FORM_VALID)
+    wrong = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+             '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.17">'
+             '<Catalog uuid="22222222-2222-2222-2222-222222222222"><Properties>'
+             "<Name>TestForm</Name></Properties></Catalog></MetaDataObject>\n")
+    write_inline_payload(directory, descriptor=wrong)
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6c.", "inline descriptor with wrong sidecar")
+
+
+@case("meta-validate: a Managed inline descriptor with a malformed body is rejected (6c)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-bad-body")
+    inject_child(target, INLINE_FORM_VALID)
+    write_inline_payload(directory, body="<Form>")
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6c.", "inline descriptor with malformed body")
+
+
+@case("meta-validate: a Managed inline descriptor with a sidecar name mismatch is rejected (6d)")
+def _(work):
+    directory, target = catalog_target(work, "validate-inline-name-mismatch")
+    inject_child(target, INLINE_FORM_VALID)
+    write_inline_payload(
+        directory,
+        descriptor=FORM_DESCRIPTOR_TEMPLATE % (
+            "22222222-2222-2222-2222-222222222222", "OtherForm"))
+    assert_form_check_refuses(META_VALIDATE_PY, run_python_tool, directory, target,
+                              "6d.", "inline descriptor with sidecar name mismatch")
 
 
 def assert_form_check_refuses(script, runner, directory, target, marker, what):
@@ -3569,8 +3996,12 @@ def _(work):
 # ChoiceMode and a document form the posting defaults, binds Description only when
 # DescriptionLength > 0 and refuses enum values the platform does not have;
 # form-add refuses a non-identifier -FormName and names an information register's
-# object-form main attribute "Запись"; meta-validate rejects the shapes of checks
-# 1e, 2, 6f, 6g, 8, 12 and 16a with the same diagnostics in both runtimes.
+# record-form main attribute "Запись"; meta-validate rejects the shapes of checks
+# 24, 2, 20, 6f, 6g, 8, 12 and 16a with the same diagnostics in both runtimes.
+# (2026-11-01: the local 1e / 6e gave way to upstream check 24 - a body stamped
+# differently from its descriptor is the error; an object that differs from the
+# dump is only a warning. A Default*Form that names no form is check 20; 6f keeps
+# the role check.)
 
 MINIMAL_DOCUMENT = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -3690,17 +4121,25 @@ def assert_form_add_name_and_record(script, runner, work, label):
         assert_equal(2, run["exit_code"], f"{label}: -FormName {bad!r} exit code")
     assert_tree_identical(before, snapshot_tree(directory), f"{label}: refused -FormName")
 
+    # Upstream 1.2x+: an information register has no object form; its primary
+    # (default) purpose is Record, and -Purpose Object is refused with the list.
     register = os.path.join(directory, "InformationRegisters", "TestRegister.xml")
     write_text(register, MINIMAL_REGISTER)
-    run = runner(script, ["-ObjectPath", register, "-FormName", "ObjectForm", "-Purpose", "Object"], directory)
-    assert_equal(0, run["exit_code"], f"{label}: register object form (stderr: {run['stderr'][-400:]})")
-    form = os.path.join(directory, "InformationRegisters", "TestRegister", "Forms", "ObjectForm", "Ext", "Form.xml")
+    run = runner(script, ["-ObjectPath", register, "-FormName", "RecordForm"], directory)
+    assert_equal(0, run["exit_code"], f"{label}: register record form (stderr: {run['stderr'][-400:]})")
+    form = os.path.join(directory, "InformationRegisters", "TestRegister", "Forms", "RecordForm", "Ext", "Form.xml")
     names = [a.get("name") for a in ElementTree.parse(form).getroot().iter()
              if a.tag.rsplit("}", 1)[-1] == "Attribute"]
-    assert_equal([RECORD_NAME], names, f"{label}: register object-form main attribute")
+    assert_equal([RECORD_NAME], names, f"{label}: register record-form main attribute")
+    assert_true("<DefaultRecordForm>InformationRegister.TestRegister.Form.RecordForm</DefaultRecordForm>"
+                in file_facts(register)["text"], f"{label}: DefaultRecordForm was not set")
+    before = snapshot_tree(directory)
+    run = runner(script, ["-ObjectPath", register, "-FormName", "ObjectForm", "-Purpose", "Object"], directory)
+    assert_true(run["exit_code"] != 0, f"{label}: -Purpose Object was accepted for a register")
+    assert_tree_identical(before, snapshot_tree(directory), f"{label}: refused -Purpose Object")
 
 
-@case("form-add: a non-identifier -FormName is refused, a register's object form uses Запись")
+@case("form-add: a non-identifier -FormName is refused, a register's record form uses Запись")
 def _(work):
     assert_form_add_name_and_record(FORM_ADD_PY, run_python_tool, work, "py")
 
@@ -3709,6 +4148,236 @@ def _(work):
       needs_powershell=True)
 def _(work):
     assert_form_add_name_and_record(FORM_ADD_PS1, run_powershell_tool, work, "ps")
+
+
+# ---------------------------------------------------------------- upstream sync 2026-11-01 (2e75b0f)
+#
+# Regressions for the upstream fixes the sync brought in, each run through both
+# runtimes: enum values in the platform spelling (7c1a3318, 14f1126b, afd863a4,
+# 24429b46), the platform child order of buttons and commands (bd0081c2), the
+# form kinds of a document journal / accumulation register (45353afc, 53fc16d2)
+# and the full-reference scan of remove-form (93d9511a) under the local
+# -CleanReferences switch.
+
+ENUM_ORDER_DSL = {
+    "title": "T",
+    "elements": [
+        {"input": "Field", "path": "Value", "horizontalAlign": "right"},
+        {"table": "Rows", "path": "Data", "selectionMode": "single", "columns": []},
+        {"button": "Run", "command": "Run", "representation": "textPicture", "title": "Run",
+         "picture": "StdPicture.Refresh", "defaultButton": True},
+    ],
+    "attributes": [{"name": "Value", "type": "string"},
+                   {"name": "Data", "type": "ValueTable", "columns": []}],
+    "commands": [{"name": "Run", "action": "RunHandler", "representation": "PictureAndText",
+                  "picture": "StdPicture.Refresh", "shortcut": "F5", "title": "Run"}],
+}
+
+# Platform order of the children the DSL above produces (the corpus order upstream
+# encodes in childTagOrder); a different order is refused with an XDTO exception.
+BUTTON_ORDER = ["Representation", "DefaultButton", "CommandName", "Picture", "Title"]
+COMMAND_ORDER = ["Title", "Shortcut", "Picture", "Action", "Representation"]
+
+
+def _local(el):
+    return el.tag.rsplit("}", 1)[-1]
+
+
+def _child_order(node, wanted):
+    return [_local(c) for c in node if _local(c) in wanted]
+
+
+def assert_enum_and_order(script, work, label):
+    runner = run_python_tool if script.endswith(".py") else run_powershell_tool
+    directory = os.path.join(work, "enum-order-" + label)
+    os.makedirs(directory, exist_ok=True)
+    source = os.path.join(directory, "in.json")
+    with open(source, "w", encoding="utf-8") as handle:
+        json.dump(ENUM_ORDER_DSL, handle, ensure_ascii=False)
+    out = os.path.join(directory, "ok", "Form.xml")
+    run = runner(script, ["-JsonPath", source, "-OutputPath", out], directory)
+    assert_equal(0, run["exit_code"], f"{label}: compile exit code (stderr: {run['stderr'][-400:]})")
+    root = ElementTree.parse(out).getroot()
+    by = {(_local(el), el.get("name")): el for el in root.iter() if el.get("name")}
+
+    def child_text(key, tag):
+        found = [c for c in by[key] if _local(c) == tag]
+        return (found[0].text or "").strip() if found else None
+
+    assert_equal("Right", child_text(("InputField", "Field"), "HorizontalAlign"), f"{label}: input HorizontalAlign")
+    assert_equal("SingleRow", child_text(("Table", "Rows"), "SelectionMode"), f"{label}: table SelectionMode")
+    assert_equal("PictureAndText", child_text(("Button", "Run"), "Representation"), f"{label}: button Representation")
+    assert_equal("TextPicture", child_text(("Command", "Run"), "Representation"), f"{label}: command Representation")
+    assert_equal(BUTTON_ORDER, _child_order(by[("Button", "Run")], BUTTON_ORDER), f"{label}: button child order")
+    assert_equal(COMMAND_ORDER, _child_order(by[("Command", "Run")], COMMAND_ORDER), f"{label}: command child order")
+
+    bad = json.loads(json.dumps(ENUM_ORDER_DSL))
+    bad["elements"][1]["selectionMode"] = "bogus"
+    with open(source, "w", encoding="utf-8") as handle:
+        json.dump(bad, handle, ensure_ascii=False)
+    refused = os.path.join(directory, "bad", "Form.xml")
+    run = runner(script, ["-JsonPath", source, "-OutputPath", refused], directory)
+    assert_true(run["exit_code"] != 0, f"{label}: selectionMode=bogus was accepted")
+    assert_true(not os.path.exists(refused), f"{label}: refused but still wrote {refused}")
+
+
+@case("form-compile: enum values in the platform spelling, button / command children in platform order")
+def _(work):
+    assert_enum_and_order(FORM_COMPILE_PY, work, "py")
+
+
+@case("form-compile enum / order parity: PowerShell writes the same values and order",
+      needs_powershell=True)
+def _(work):
+    assert_enum_and_order(FORM_COMPILE_PS1, work, "ps")
+
+
+MINIMAL_JOURNAL = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core"'
+    ' xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.17">\n'
+    '\t<DocumentJournal uuid="3b1e2d4c-5a6f-4b7e-8c9d-0e1f2a3b4c5d">\n'
+    '\t\t<Properties>\n'
+    '\t\t\t<Name>TestJournal</Name>\n'
+    '\t\t\t<DefaultForm/>\n'
+    '\t\t\t<AuxiliaryForm/>\n'
+    '\t\t</Properties>\n'
+    '\t\t<ChildObjects/>\n'
+    '\t</DocumentJournal>\n'
+    '</MetaDataObject>\n'
+)
+
+MINIMAL_ACCUMULATION = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core"'
+    ' xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.17">\n'
+    '\t<AccumulationRegister uuid="4c2f3e5d-6b7a-4c8f-9d0e-1f2a3b4c5d6e">\n'
+    '\t\t<Properties>\n'
+    '\t\t\t<Name>TestAccum</Name>\n'
+    '\t\t\t<DefaultListForm/>\n'
+    '\t\t\t<AuxiliaryListForm/>\n'
+    '\t\t</Properties>\n'
+    '\t\t<ChildObjects/>\n'
+    '\t</AccumulationRegister>\n'
+    '</MetaDataObject>\n'
+)
+
+
+def _main_attribute(form_xml):
+    root = ElementTree.parse(form_xml).getroot()
+    for attr in root.iter():
+        if _local(attr) != "Attribute":
+            continue
+        if any(_local(c) == "MainAttribute" and (c.text or "").strip() == "true" for c in attr):
+            types = [(t.text or "").strip() for t in attr.iter() if _local(t) == "Type" and len(t) == 0]
+            main_table = [(t.text or "").strip() for t in attr.iter() if _local(t) == "MainTable"]
+            return attr.get("name"), types, main_table
+    return None, [], []
+
+
+def assert_journal_and_accumulation(script, runner, work, label):
+    directory = os.path.join(work, "form-kinds-" + label)
+    copy_fixture("config-dump", directory)
+    journal = os.path.join(directory, "DocumentJournals", "TestJournal.xml")
+    write_text(journal, MINIMAL_JOURNAL)
+    run = runner(script, ["-ObjectPath", journal, "-FormName", "ListForm"], directory)
+    assert_equal(0, run["exit_code"], f"{label}: journal form (stderr: {run['stderr'][-400:]})")
+    form = os.path.join(directory, "DocumentJournals", "TestJournal", "Forms", "ListForm", "Ext", "Form.xml")
+    name, types, main_table = _main_attribute(form)
+    assert_equal("Список", name, f"{label}: journal list-form main attribute")
+    assert_equal(["cfg:DynamicList"], types, f"{label}: journal main attribute type")
+    assert_equal(["DocumentJournal.TestJournal"], main_table, f"{label}: journal MainTable")
+    text = file_facts(journal)["text"]
+    assert_true("<DefaultForm>DocumentJournal.TestJournal.Form.ListForm</DefaultForm>" in text,
+                f"{label}: the journal's DefaultForm slot was not set")
+    assert_true("cfg:." not in file_facts(form)["text"], f"{label}: an object-less cfg: type was written")
+
+    accum = os.path.join(directory, "AccumulationRegisters", "TestAccum.xml")
+    write_text(accum, MINIMAL_ACCUMULATION)
+    run = runner(script, ["-ObjectPath", accum, "-FormName", "SetForm", "-Purpose", "RecordSet"], directory)
+    assert_equal(0, run["exit_code"], f"{label}: record-set form (stderr: {run['stderr'][-400:]})")
+    form = os.path.join(directory, "AccumulationRegisters", "TestAccum", "Forms", "SetForm", "Ext", "Form.xml")
+    name, types, _ = _main_attribute(form)
+    assert_equal("Набор", name, f"{label}: record-set main attribute")
+    assert_equal(["cfg:AccumulationRegisterRecordSet.TestAccum"], types, f"{label}: record-set main attribute type")
+    text = file_facts(accum)["text"]
+    assert_true("<DefaultListForm/>" in text, f"{label}: a record-set form took the list-form slot")
+    assert_true("<Form>SetForm</Form>" in text, f"{label}: the record-set form is not registered")
+
+
+@case("form-add: a document journal gets its list form, an accumulation register a record-set form")
+def _(work):
+    assert_journal_and_accumulation(FORM_ADD_PY, run_python_tool, work, "py")
+
+
+@case("form-add form-kind parity: PowerShell writes the same journal and record-set forms",
+      needs_powershell=True)
+def _(work):
+    assert_journal_and_accumulation(FORM_ADD_PS1, run_powershell_tool, work, "ps")
+
+
+FOREIGN_CATALOG = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.17">\n'
+    '\t<Catalog uuid="5d3a4f6e-7c8b-4d9a-8e1f-2a3b4c5d6e7f">\n'
+    '\t\t<Properties>\n'
+    '\t\t\t<Name>Other</Name>\n'
+    '\t\t\t<DefaultListForm>CommonForm.ListForm</DefaultListForm>\n'
+    '\t\t\t<DefaultChoiceForm>Catalog.TestCatalog.Form.ListForm</DefaultChoiceForm>\n'
+    '\t\t</Properties>\n'
+    '\t\t<ChildObjects/>\n'
+    '\t</Catalog>\n'
+    '</MetaDataObject>\n'
+)
+
+
+def assert_remove_form_foreign_references(script, runner, work, label):
+    directory = os.path.join(work, "foreign-" + label)
+    copy_fixture("config-dump", directory)
+    catalog = os.path.join(directory, "Catalogs", "TestCatalog.xml")
+    run = run_python_tool(FORM_ADD_PY, ["-ObjectPath", catalog, "-FormName", "ListForm", "-Purpose", "List"], directory)
+    assert_equal(0, run["exit_code"], f"{label}: form-add (stderr: {run['stderr'][-300:]})")
+    # A same-named slot of the object itself that names ANOTHER form must survive:
+    # the old tail match on "Form.<Name>" blanked it.
+    edit_text(catalog, "<AuxiliaryListForm/>",
+              "<AuxiliaryListForm>DocumentJournal.J.Form.ListForm</AuxiliaryListForm>")
+    other = os.path.join(directory, "Catalogs", "Other.xml")
+    write_text(other, FOREIGN_CATALOG)
+    args = ["-ObjectName", "TestCatalog", "-FormName", "ListForm", "-SrcDir", os.path.join(directory, "Catalogs")]
+
+    dry = runner(script, args + ["-DryRun"], directory)
+    assert_equal(0, dry["exit_code"], f"{label}: -DryRun exit code (stderr: {dry['stderr'][-300:]})")
+    assert_true("Other.xml" in dry["stdout"] and "DefaultChoiceForm" in dry["stdout"],
+                f"{label}: the plan does not name the foreign reference:\n{dry['stdout']}")
+
+    before = snapshot_tree(directory)
+    blocked = runner(script, args + ["-Force"], directory)
+    assert_equal(2, blocked["exit_code"], f"{label}: -Force without -CleanReferences (stderr: {blocked['stderr'][-300:]})")
+    assert_tree_identical(before, snapshot_tree(directory), f"{label}: refused removal")
+
+    run = runner(script, args + ["-Force", "-CleanReferences"], directory)
+    assert_equal(0, run["exit_code"], f"{label}: -Force -CleanReferences (stderr: {run['stderr'][-300:]})")
+    other_text = file_facts(other)["text"]
+    assert_true("Catalog.TestCatalog.Form.ListForm" not in other_text, f"{label}: the foreign reference survived")
+    assert_true("<DefaultChoiceForm/>" in other_text, f"{label}: the foreign slot was not emptied as <Tag/>")
+    assert_true("<DefaultListForm>CommonForm.ListForm</DefaultListForm>" in other_text,
+                f"{label}: a CommonForm reference of the same name was blanked")
+    own = file_facts(catalog)["text"]
+    assert_true("<DefaultListForm/>" in own, f"{label}: the object's own slot was not cleared")
+    assert_true("<AuxiliaryListForm>DocumentJournal.J.Form.ListForm</AuxiliaryListForm>" in own,
+                f"{label}: another object's form of the same name was blanked")
+    assert_no_leftovers(directory, f"{label}: foreign-reference removal")
+
+
+@case("remove-form: references from other files block the removal; -CleanReferences clears exactly them")
+def _(work):
+    assert_remove_form_foreign_references(REMOVE_FORM_PY, run_python_tool, work, "py")
+
+
+@case("remove-form foreign-reference parity: PowerShell blocks and cleans the same references",
+      needs_powershell=True)
+def _(work):
+    assert_remove_form_foreign_references(REMOVE_FORM_PS1, run_powershell_tool, work, "ps")
 
 
 CLASH_ATTRIBUTE = (
@@ -3744,9 +4413,12 @@ def meta_validate_shapes(work, label):
     """Directory, target and expected marker of every shape the new checks reject."""
     shapes = []
 
-    directory, target = catalog_target(work, f"mv-{label}-1e")
-    edit_text(os.path.join(directory, "Configuration.xml"), 'version="2.17"', 'version="2.20"')
-    shapes.append(("1e", directory, target))
+    directory, target = catalog_target(work, f"mv-{label}-24")
+    run = run_python_tool(FORM_ADD_PY, ["-ObjectPath", target, "-FormName", "ItemForm"], directory)
+    assert_equal(0, run["exit_code"], f"{label}: form-add for 24 (stderr: {run['stderr'][-300:]})")
+    edit_text(os.path.join(directory, "Catalogs", "TestCatalog", "Forms", "ItemForm", "Ext", "Form.xml"),
+              'version="2.17"', 'version="2.20"')
+    shapes.append(("24.", directory, target))
 
     directory, target = catalog_target(work, f"mv-{label}-2")
     text = file_facts(target)["text"]
@@ -3755,8 +4427,15 @@ def meta_validate_shapes(work, label):
     write_text(target, text[:start] + text[end:])
     shapes.append(("2.", directory, target))
 
-    directory, target = catalog_target(work, f"mv-{label}-6f")
+    directory, target = catalog_target(work, f"mv-{label}-20")
     edit_text(target, "<DefaultObjectForm/>", "<DefaultObjectForm>Catalog.TestCatalog.Form.Ghost</DefaultObjectForm>")
+    shapes.append(("20.", directory, target))
+
+    directory, target = catalog_target(work, f"mv-{label}-6f")
+    run = run_python_tool(FORM_ADD_PY, ["-ObjectPath", target, "-FormName", "ListForm", "-Purpose", "List"],
+                          directory)
+    assert_equal(0, run["exit_code"], f"{label}: form-add for 6f (stderr: {run['stderr'][-300:]})")
+    edit_text(target, "<DefaultObjectForm/>", "<DefaultObjectForm>Catalog.TestCatalog.Form.ListForm</DefaultObjectForm>")
     shapes.append(("6f.", directory, target))
 
     directory, target = catalog_target(work, f"mv-{label}-6g")
@@ -3811,6 +4490,45 @@ def _(work):
         assert_equal(diagnostics(py), diagnostics(ps), f"{marker}: diagnostics differ")
 
 
+def type_reduction_target(work, label, version):
+    """A catalog whose Description carries TypeReductionMode, in a dump of `version`."""
+    directory, target = catalog_target(work, f"mv-trm-{label}-{version}")
+    edit_text(os.path.join(directory, "Configuration.xml"), 'version="2.17"', f'version="{version}"')
+    edit_text(target, 'version="2.17"', f'version="{version}"')
+    edit_text(target, "<DefaultObjectForm/>",
+              "<DefaultObjectForm/>\n\t\t\t<StandardAttributes>\n\t\t\t\t<xr:StandardAttribute name=\"Description\">"
+              "\n\t\t\t\t\t<xr:TypeReductionMode>TransformValues</xr:TypeReductionMode>"
+              "\n\t\t\t\t</xr:StandardAttribute>\n\t\t\t</StandardAttributes>")
+    return directory, target
+
+
+@case("meta-validate: TypeReductionMode is a 2.18 property, no false error on 2.18 / 2.19 (18)")
+def _(work):
+    # Upstream 2e5289a8: the threshold was 2.20 and check 18 failed nearly every
+    # object of a 8.3.25 / 8.3.26 dump. A 2.17 file still gets the error.
+    for version, expect_error in (("2.17", True), ("2.18", False), ("2.19", False)):
+        directory, target = type_reduction_target(work, "py", version)
+        run = run_python_tool(META_VALIDATE_PY, ["-ObjectPath", target], directory)
+        combined = run["stdout"] + run["stderr"]
+        if expect_error:
+            assert_true(run["exit_code"] != 0 and "[ERROR] 18." in combined,
+                        f"{version}: check 18 no longer fires\n{combined[-600:]}")
+        else:
+            assert_equal(0, run["exit_code"], f"{version}: exit code\n{combined[-600:]}")
+            assert_true("[ERROR]" not in combined, f"{version}: false error\n{combined[-600:]}")
+
+
+@case("meta-validate TypeReductionMode parity: PowerShell agrees on 2.17 / 2.18 / 2.19",
+      needs_powershell=True)
+def _(work):
+    for version in ("2.17", "2.18", "2.19"):
+        directory, target = type_reduction_target(work, "parity", version)
+        py = run_python_tool(META_VALIDATE_PY, ["-ObjectPath", target], directory)
+        ps = run_powershell_tool(META_VALIDATE_PS1, ["-ObjectPath", target], directory)
+        assert_equal(py["exit_code"], ps["exit_code"], f"{version}: exit codes differ")
+        assert_equal(diagnostics(py), diagnostics(ps), f"{version}: diagnostics differ")
+
+
 # ---------------------------------------------------------------- shipped command ports
 
 PORTED_COMMANDS = OrderedDict((
@@ -3819,11 +4537,34 @@ PORTED_COMMANDS = OrderedDict((
     ("remove-form", "1c-form-scaffold"),
     ("meta-edit", "1c-meta-edit"),
     ("meta-validate", "1c-meta-validate"),
+    # Implemented peers of the 4a8f523 commands (WIP: cfe-transfer and mxl-render are
+    # deliberately absent until they are finished).
+    ("hygiene-check", "1c-cf-manage"),
+    ("db-cfe-admin", "1c-db-ops"),
+    ("role-edit", "1c-role-edit"),
+    ("v8-xsd-fetch", "1c-v8-xsd-fetch"),
+    ("meta-decompile", "1c-meta-decompile"),
+    ("cfe-borrow", "1c-cfe-manage"),
     ("web-publish", "1c-web-ops"),
     ("web-info", "1c-web-ops"),
     ("web-stop", "1c-web-ops"),
     ("web-unpublish", "1c-web-ops"),
 ))
+
+# Commands before the 4a8f523 sync: NOTICE already lists all of them and that
+# requirement is unchanged.
+NOTICE_BASELINE_PORTS = (
+    "form-compile", "form-add", "remove-form", "meta-edit", "meta-validate",
+    "web-publish", "web-info", "web-stop", "web-unpublish",
+)
+
+# The 4a8f523 commands whose Python peer is finished (meta-decompile: canonical
+# v0.71, all 38 types and every implemented branch, mapped by the static audit and
+# the synthetic suite). The other two stay WIP and must not be added here until
+# they are done.
+NEW_IMPLEMENTED_PORTS = ("hygiene-check", "db-cfe-admin", "role-edit", "v8-xsd-fetch",
+                         "meta-decompile")
+NEW_WIP_PORTS = ("cfe-transfer", "mxl-render")
 
 WEB_COMMON_PY = os.path.join(TOOLS_DIR, "1c-web-ops", "scripts", "web_common.py")
 
@@ -3879,22 +4620,28 @@ def _(work):
     with open(path, "rb") as handle:
         text = handle.read().decode("utf-8-sig")
     assert_true(UPSTREAM_PIN in text, "the notice carries no upstream pin")
-    for stem in PORTED_COMMANDS:
+    for stem in NOTICE_BASELINE_PORTS:
         assert_true(f"{stem}.py" in text, f"the notice does not list the port {stem}.py")
     assert_true("dev_env.py" in text, "the notice does not mention the shared helper dev_env.py")
 
 
 @case("docs: the skill documents the Python runtime for the shipped commands only")
 def _(work):
-    # The runtime table moved from SKILL.md to docs/runtime-selection.md, which SKILL.md routes to.
-    skill = os.path.join(REPO_ROOT, "content", "skills", "1c-metadata-manage")
-    text = ""
-    for rel in ("SKILL.md", os.path.join("docs", "runtime-selection.md")):
-        with open(os.path.join(skill, rel), "rb") as handle:
-            text += handle.read().decode("utf-8-sig")
+    # SKILL.md keeps only the routing line (709ecac moved the command table out of the
+    # always-loaded context); the table itself lives in docs/runtime-selection.md, which
+    # SKILL.md must link (an inline Markdown link, not a bare mention) and which alone must
+    # name every port. Both texts together are what the agent reads.
+    skill_dir = os.path.join(REPO_ROOT, "content", "skills", "1c-metadata-manage")
+    with open(os.path.join(skill_dir, "SKILL.md"), "rb") as handle:
+        skill_text = handle.read().decode("utf-8-sig")
+    assert_true(re.search(r"\[[^\]\r\n]+\]\(docs/runtime-selection\.md\)", skill_text) is not None,
+                "SKILL.md does not link to docs/runtime-selection.md")
+    with open(os.path.join(skill_dir, "docs", "runtime-selection.md"), "rb") as handle:
+        runtime_text = handle.read().decode("utf-8-sig")
     for stem in PORTED_COMMANDS:
-        assert_true(f"{stem}.py" in text,
-                    f"SKILL.md / runtime-selection.md do not name the ported entry point {stem}.py")
+        assert_true(f"{stem}.py" in runtime_text,
+                    f"runtime-selection.md does not name the ported entry point {stem}.py")
+    text = skill_text + "\n" + runtime_text
     # The honest half: a tool with no Python peer must not be advertised with one.
     unported = sorted(
         (entry, name[:-4] + ".py")
@@ -3904,10 +4651,117 @@ def _(work):
         if name.endswith(".ps1")
         and not os.path.isfile(os.path.join(TOOLS_DIR, entry, "scripts", name[:-4] + ".py"))
     )
-    # Every tool has a Python peer today; the loop guards the next PowerShell-only tool upstream adds.
+    # The upstream scope check ("exactly the documented commands have a Python peer") does not
+    # hold in dev: every older tool ships a .py, so the case above checks only that documented
+    # ports exist. Here the honest half remains - a tool with no Python peer must never be
+    # advertised with one, including the PowerShell-only tools new upstream releases add.
     for entry, promised in unported:
         assert_true(promised not in text,
                     f"SKILL.md promises {promised}, which does not exist under {entry}")
+
+
+@case("ports: every tool PS has a Python peer except the still-missing new7 commands")
+def _(work):
+    """Adaptive inventory: no fixed interim counts and no static PS-only set.
+
+    Works in a repository and in an installed tree. In a repository the tracked
+    file list is authoritative, so an untracked work-in-progress partial port is
+    not mistaken for a finished peer; an installed tree simply walks the files.
+
+    Invariant: a PS script without a .py peer is allowed only when it is one of
+    the seven commands added by 4a8f523 (the WIP set is computed from what is
+    still missing, not hardcoded). The four finished commands must be in
+    PORTED_COMMANDS and must have a runnable .py; a command that acquires a peer
+    automatically leaves the WIP set, and a brand-new unrelated PS-only tool
+    fails this case.
+    """
+    tools_dir = os.path.join(REPO_ROOT, "content", "skills", "1c-metadata-manage", "tools")
+    try:
+        tracked = subprocess.run(["git", "ls-files", "--", tools_dir], cwd=REPO_ROOT,
+                                 capture_output=True, text=True, check=True).stdout.splitlines()
+    except (OSError, subprocess.CalledProcessError):
+        tracked = []
+    if tracked:
+        files = [path.replace(os.sep, "/") for path in tracked if path]
+    else:
+        files = [os.path.join(root, name).replace(os.sep, "/")
+                 for root, _dirs, names in os.walk(tools_dir) for name in names]
+    ps = {path[:-4] for path in files if path.endswith(".ps1") and "/scripts/" in path}
+    py = {path[:-3] for path in files if path.endswith(".py") and "/scripts/" in path}
+    missing = ps - py
+    wip = {os.path.basename(path) for path in missing}
+    print(f"       [inventory] tool scripts: {len(ps)} PS, {len(py)} PY, "
+          f"{len(ps & py)} pairs, PS-only: {', '.join(sorted(wip)) or 'none'}")
+    # Rebuild the allowed set from the seven command names, not from fixed paths.
+    allowed = set()
+    for stem in NEW_IMPLEMENTED_PORTS + NEW_WIP_PORTS:
+        hits = [path for path in ps if os.path.basename(path) == stem]
+        allowed.update(hits)
+    unexpected = missing - allowed
+    assert_true(not unexpected,
+                "PS-only command(s) outside the declared 4a8f523 lists: "
+                + ", ".join(sorted(os.path.basename(p) for p in unexpected)))
+    for stem in NEW_IMPLEMENTED_PORTS:
+        assert_true(stem in PORTED_COMMANDS,
+                    f"implemented 4a8f523 command {stem} is missing from PORTED_COMMANDS")
+        assert_true(stem not in wip,
+                    f"{stem} still has no Python peer")
+        assert_true(stem not in NEW_WIP_PORTS,
+                    f"{stem} is both implemented and WIP")
+    for stem in wip:
+        assert_true(stem not in PORTED_COMMANDS,
+                    f"WIP command {stem} is advertised in PORTED_COMMANDS")
+        assert_true(stem in NEW_WIP_PORTS,
+                    f"new PS-only command {stem} is not a declared 4a8f523 WIP")
+
+    common = os.path.join(tools_dir, "_common")
+    common_pairs = {"DevEnv.ps1": "dev_env.py"}
+    for name in sorted(os.listdir(common)):
+        if name.endswith(".ps1"):
+            peer = common_pairs.get(name, name[:-4] + ".py")
+            assert_true(os.path.isfile(os.path.join(common, peer)),
+                        f"_common/{name} has no Python peer {peer}")
+    for stem, entry in PORTED_COMMANDS.items():
+        assert_true(os.path.isfile(os.path.join(TOOLS_DIR, entry, "scripts", stem + ".py")),
+                    f"PORTED_COMMANDS names a missing entry point: {entry}/{stem}.py")
+
+
+@case("docs: runtime-selection names the implemented 4a8f523 peers and no stale claim")
+def _(work):
+    """The four implemented ports are named with their .py peer, and no line still
+    calls an implemented port PowerShell-only. A stale claim anywhere in the file
+    fails the case: the docs pass that fixed it is landed, so nothing is tolerated."""
+    runtime = os.path.join(REPO_ROOT, "content", "skills", "1c-metadata-manage",
+                           "docs", "runtime-selection.md")
+    with open(runtime, "rb") as handle:
+        text = handle.read().decode("utf-8-sig")
+    for stem in NEW_IMPLEMENTED_PORTS:
+        assert_true(f"{stem}.py" in text,
+                    f"runtime-selection.md does not name the implemented peer {stem}.py")
+    stale = [line for line in text.splitlines()
+             if "still PowerShell-only" in line
+             and any(name in line for name in NEW_IMPLEMENTED_PORTS)]
+    assert_equal([], stale,
+                 "runtime-selection.md still declares an implemented port PowerShell-only")
+
+
+@case("licensing: new 4a8f523 ports carry upstream/local attribution in their headers")
+def _(work):
+    """Header attribution of the four finished ports and their NOTICE entry. The
+    baseline-9 NOTICE requirement is unchanged and checked by its own case."""
+    notice_path = os.path.join(REPO_ROOT, "content", "skills", "1c-metadata-manage", "NOTICE.md")
+    with open(notice_path, "rb") as handle:
+        notice = handle.read().decode("utf-8-sig")
+    for stem, entry in ((name, PORTED_COMMANDS[name]) for name in NEW_IMPLEMENTED_PORTS):
+        path = os.path.join(TOOLS_DIR, entry, "scripts", stem + ".py")
+        with open(path, "rb") as handle:
+            header = "".join(handle.read().decode("utf-8-sig").splitlines(True)[:10])
+        assert_true("NOTICE.md" in header, f"{stem}.py header has no NOTICE.md attribution")
+        assert_true(any(marker in header for marker in
+                        ("upstream", "Upstream", "Local:", "Python port", "Python peer")),
+                    f"{stem}.py header has no upstream/local marker")
+        assert_true(f"{stem}.py" in notice,
+                    f"NOTICE.md does not list the implemented port {stem}.py")
 
 
 @case("packaging: install ships Python ports and optional workflows, tracks them, and they run",
@@ -3915,7 +4769,7 @@ def _(work):
 def _(work):
     host = find_powershell_host()
     if not host:
-        raise CaseSkipped("no PowerShell host on PATH (pwsh / powershell.exe)")
+        raise PowerShellHostMissing(POWERSHELL_HOST_MISSING)
     project = os.path.join(work, "project")
     os.makedirs(project, exist_ok=True)
     proc = subprocess.run(
@@ -4152,8 +5006,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--filter", default="*", help="Run only cases whose name matches this wildcard pattern.")
     parser.add_argument("--keep-work-dir", action="store_true", help="Do not delete the temp working directory.")
-    parser.add_argument("--python-only", action="store_true",
-                        help="Skip cases that need a PowerShell host (Linux CI job).")
+    host_mode = parser.add_mutually_exclusive_group()
+    host_mode.add_argument("--python-only", action="store_true",
+                           help="Skip cases that need a PowerShell host (Linux CI job).")
+    host_mode.add_argument("--strict", action="store_true",
+                           help="Fail a case that is skipped for a missing PowerShell host "
+                                "(Windows CI job: the parity gates must really run).")
     args = parser.parse_args()
 
     # Case names and failure messages carry Cyrillic 1C names; a redirected
@@ -4183,6 +5041,11 @@ def main():
             body(work)
             print(f"[PASS] {name}")
         except CaseSkipped as exc:
+            if args.strict and is_powershell_host_skip(exc):
+                failures.append(f"{name}: skipped under --strict: {exc}")
+                print(f"[FAIL] {name}")
+                print(f"       skipped under --strict: {exc}")
+                continue
             skipped.append(f"{name}: {exc}")
             print(f"[SKIP] {name} - {exc}")
         except Exception as exc:  # noqa: BLE001 - a case may fail in any way

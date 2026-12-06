@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regressions for the extension inventory tools: cfe-diff -Mode A
+"""Regressions for the extension inventory tools: cfe-diff overview
 (1c-metadata-manage), registry-builder and reference-finder (1c-extension-analysis).
 
 A synthetic extension is materialized into a temp directory. It holds one
@@ -15,8 +15,7 @@ instance of every construct these tools used to miss silently:
   - an adopted defined type that gains a type (xr:ExtendValue);
   - an adopted common form with a module at Ext/Form/Module.bsl;
   - an adopted catalog that adds a predefined item;
-  - a web service and a Language object (absent from the old type map);
-  - a top-level folder of a type no map lists (Bots/);
+  - a web service, a Language object and an own Bot object;
   - an Ext/ file nothing interprets, which must come out as [UNCLASSIFIED];
   - a manager module with #Вставка blocks (code, comments only, a #Удаление,
     an &ИзменениеИКонтроль with no block, inert markers under &После) and a
@@ -315,35 +314,62 @@ def main():
         with open(os.path.join(cfg, "Configuration.xml"), "w", encoding="utf-8") as fh:
             fh.write(FILES["Configuration.xml"])
 
-        out = run(CFE_DIFF, "-ExtensionPath", ext, "-ConfigPath", cfg, "-Mode", "A")
-        expect("cfe-diff", out, present=[
-            "=== Summary: 9 borrowed, 2 own objects ===",
-            "[BORROWED] Language.Русский",
-            "[OWN]      WebService.Сервис",
-            "[OWN]      Bot.Бот",
-            "ChildObjects: 1 own attrs, 1 own templates, 1 own commands, 4 borrowed items",
-            "Own Template: ПФ_Свой",
-            "Own Command: Т_Отправить",
+        out = run(CFE_DIFF, "-ExtensionPath", ext, "-ConfigPath", cfg, "-Expand", "*")
+        expect("cfe-diff overview", out, present=[
+            "=== cfe-diff overview: ТестРасширение (Patch) ===",
+            "NamePrefix: Т_",
+            "[BORROWED]   Document.Приказ — ",
+            "[OWN]        WebService.Сервис — 1 operation",
+            "[OWN]        Bot.Бот",
+            "=== Summary ТестРасширение: 9 borrowed (8 changed, 1 without changes), "
+            "2 own objects ===",
+            "Borrowed without changes:",
+            "    Language: Русский",
+            "own 1 attribute",
+            "own 1 template",
+            "own 1 command",
+            "attribute Т_Флаг",
+            "template ПФ_Свой",
+            "command Т_Отправить",
             "Template.ПФ_Замена (borrowed, content replaced)",
             '&После("ПриЗаписи")',
-            "Documents/Приказ/Commands/Т_Отправить/Ext/CommandModule.bsl (no interceptors)",
-            "Form.ФормаДокумента (borrowed, modified):",
-            "Command:Т_Команда [After] -> Т_КомандаПосле",
-            "Own Attribute: Т_Список",
-            "Own element: Т_Кнопка (Button)",
-            "Changed element: Поле",
-            "Content: +1 item(s): Document.Т_Реестр",
-            "Subsystem.Вложенная (borrowed)",
-            "Content: +1 item(s): Catalog.Виды",
+            '&ИзменениеИКонтроль("ДобавитьКоманды")',
+            "Documents/Приказ/Forms/ФормаДокумента/Ext/Form.xml: ",
+            "~ [Input] Поле: -ReadOnly",
+            "+ [Button] Т_Кнопка -> Form.Command.Т_Команда (after: Поле2)",
+            "+ Т_Список: ValueTable",
+            "+ Т_Команда -> Т_КомандаПосле[After]",
             "Extended: Rights [Extended] 2 object(s) granted",
             "Extended: Type [MultiState] +1 type(s): cfg:DocumentRef.Т_Реестр",
-            '&После("ПриСозданииНаСервере") — line 2 in CommonForms/Печать/Ext/Form/Module.bsl',
-            "Own Command: Т_ВРеестр",
+            "Subsystem.Вложенная (borrowed)",
+            "Content: +1 item(s): Document.Т_Реестр",
+            "Content: +1 item(s): Catalog.Виды",
+            '&После("ПриСозданииНаСервере")',
+            "OnCreateAtServer[After] -> Т_ПриСозданииНаСервереПосле",
+            "+ Т_ВРеестр -> Т_ВРеестрПосле[After]",
             "Extended: Predefined [Extended] own item(s): Т_Свой",
+            "Extended: Predefined [Extended] no own items (adopted items only)",
+            "(no interceptors)",
             "=== Unclassified files: 1 ===",
             "[UNCLASSIFIED] Documents/Приказ/Ext/Help.xml",
-        ], absent=["unknown type", "Own Template: ПФ_Чужой", "Extended: ObjectModule",
-                   "Changed element: Кнопка"])
+        ], absent=["unknown type", "template ПФ_Чужой", "Extended: ObjectModule",
+                   "removed (unexpected)", "TRUNCATED", "Details omitted"])
+
+        # Contract of cfe-diff v2.2: the transfer check moved to cfe-transfer,
+        # an unknown mode is an error, and a -Name run says it is narrower.
+        rc, _out, err = run_rc(CFE_DIFF, "-ExtensionPath", ext, "-Mode", "B")
+        if rc != 1 or "cfe-transfer" not in err:
+            FAILURES.append(f"cfe-diff -Mode B: rc={rc} {err!r}")
+        rc, _out, err = run_rc(CFE_DIFF, "-ExtensionPath", ext, "-Mode", "C")
+        if rc != 1 or "Invalid -Mode" not in err:
+            FAILURES.append(f"cfe-diff invalid -Mode: rc={rc} {err!r}")
+        out_narrow = run(CFE_DIFF, "-ExtensionPath", ext, "-Name", "Catalog.Типы")
+        expect("cfe-diff -Name", out_narrow, present=[
+            "[BORROWED]   Catalog.Типы — 1 extended property",
+            "Extended: Predefined [Extended] no own items (adopted items only)",
+            "[INFO] -Name: report narrowed to 1/11 object(s).",
+            "=== Summary ТестРасширение: 1 borrowed, 0 own objects ===",
+        ], absent=["[OWN]", "[BORROWED]   Document.Приказ"])
 
         cfe_file = os.path.join(work, "cfe-diff-A.txt")
         with open(cfe_file, "w", encoding="utf-8") as fh:
@@ -388,15 +414,102 @@ def main():
             "CommonModules/Пустой/Ext/Module.bsl",
             "[NESTED] Subsystem.Кадры.Subsystem.Вложенная",
             "absent from the registry by design (1) ===\n  Catalog.Типы",
-            "Language.Русский;;",
-            "1 unaccounted ===",
+            "Catalog.Типы;;Language.Русский",
+            "=== closure: 9 object(s) with content, 8 in registry, 1 unaccounted ===",
         ], absent=["[CHECK]", "[UNACCOUNTED] Catalog.Типы"])
+
+        # A paginated, folded or narrowed report is not a full inventory, and a
+        # report whose details the budget omitted cannot carry the predicate.
         truncated = os.path.join(work, "cfe-diff-cut.txt")
         with open(truncated, "w", encoding="utf-8") as fh:
-            fh.write(open(cfe_file, encoding="utf-8").read().split("=== Summary")[0])
+            fh.write(open(cfe_file, encoding="utf-8").read().split("=== Unclassified")[0])
         rc, _out, err = run_rc(REGISTRY, "-ExtensionPath", ext, "-CloseAgainst", truncated)
         if rc != 2 or "truncated" not in err:
             FAILURES.append(f"registry-builder -CloseAgainst on a truncated file: rc={rc} {err!r}")
+        folded = os.path.join(work, "cfe-diff-folded.txt")
+        run(CFE_DIFF, "-ExtensionPath", ext, "-OutFile", folded)
+        rc, _out, err = run_rc(REGISTRY, "-ExtensionPath", ext, "-CloseAgainst", folded)
+        if rc != 2 or "folded" not in err:
+            FAILURES.append(f"registry-builder -CloseAgainst on a folded report: rc={rc} {err!r}")
+        narrow_path = os.path.join(work, "cfe-diff-narrow.txt")
+        with open(narrow_path, "w", encoding="utf-8") as fh:
+            fh.write(out_narrow)
+        rc, _out, err = run_rc(REGISTRY, "-ExtensionPath", ext, "-CloseAgainst", narrow_path)
+        if rc != 2 or "narrower" not in err:
+            FAILURES.append(f"registry-builder -CloseAgainst on a narrowed report: rc={rc} {err!r}")
+
+        # Detail budget: a report above 80 detail lines omits them; a -Name run
+        # with every object restores a complete inventory.
+        big = os.path.join(work, "big")
+        shutil.copytree(ext, big)
+        doc = os.path.join(big, "Documents", "Приказ.xml")
+        with open(doc, encoding="utf-8") as fh:
+            text = fh.read()
+        attrs = "".join(f"<Attribute><Properties><Name>Т_Поле{i}</Name></Properties></Attribute>"
+                        for i in range(60))
+        text = text.replace("<Form>ФормаДокумента</Form>",
+                            "<Form>ФормаДокумента</Form>" + attrs)
+        with open(doc, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        write(big, "Ext/Module.bsl",
+              '&После("ПриНачалеРаботыСистемы")\n'
+              "Процедура Т_КорневойПосле(Отказ)\nКонецПроцедуры\n")
+        big_default = os.path.join(work, "cfe-diff-big-default.txt")
+        run(CFE_DIFF, "-ExtensionPath", big, "-OutFile", big_default)
+        rc, _out, err = run_rc(REGISTRY, "-ExtensionPath", big, "-CloseAgainst", big_default)
+        if rc != 2 or "folded" not in err:
+            FAILURES.append(f"registry-builder on a folded big report: rc={rc} {err!r}")
+        big_expand = os.path.join(work, "cfe-diff-big-expand.txt")
+        run(CFE_DIFF, "-ExtensionPath", big, "-Expand", "*", "-OutFile", big_expand)
+        with open(big_expand, encoding="utf-8-sig") as fh:
+            big_text = fh.read()
+        if "Details omitted" not in big_text:
+            FAILURES.append("cfe-diff: a report above the detail budget did not omit details")
+        rc, _out, err = run_rc(REGISTRY, "-ExtensionPath", big, "-CloseAgainst", big_expand)
+        if rc != 2 or "detail budget" not in err or "-Name \"" not in err:
+            FAILURES.append(f"registry-builder on omitted details: rc={rc} {err!r}")
+        ids = ("Language.Русский,Document.Приказ,Subsystem.Кадры,Role.ПолныеПрава,"
+               "DefinedType.Владелец,CommonForm.Печать,WebService.Сервис,Catalog.Виды,"
+               "Catalog.Типы,CommonModule.Пустой,Bot.Бот")
+        big_full = os.path.join(work, "cfe-diff-big-full.txt")
+        run(CFE_DIFF, "-ExtensionPath", big, "-Limit", "100000", "-Name", ids,
+            "-OutFile", big_full)
+        with open(big_full, encoding="utf-8-sig") as fh:
+            big_full_text = fh.read()
+        if "[CONFIGURATION] root modules" not in big_full_text:
+            FAILURES.append("-Name: the full-details run lost the root modules record")
+        out_full = run(REGISTRY, "-ExtensionPath", big, "-CloseAgainst", big_full)
+        expect("registry-builder -CloseAgainst on a full-details run", out_full, present=[
+            "[UNACCOUNTED] CommonModule.Пустой — module is empty (3 bytes): "
+            "CommonModules/Пустой/Ext/Module.bsl",
+            "=== closure: 10 object(s) with content, 9 in registry, 1 unaccounted ===",
+        ], absent=["[TRUNCATED]", "[CHECK]"])
+
+        # Fail-closed consumer: an unresolved object, a second extension header,
+        # an offset page, an unsupported root-block-less report and a report of
+        # another tree are refused, never closed against.
+        with open(cfe_file, encoding="utf-8-sig") as fh:
+            base_text = fh.read()
+        head, rest = base_text.split("\n", 1)
+        cases = {
+            "unknown object": head + "\n[?]          Catalog.Нет — unknown type\n" + rest,
+            "multi extension": head + "\n=== cfe-diff overview: Другое (Patch) ===\n" + rest,
+            "offset page": head + "\n[INFO] Offset 3: body starts at line 4 of 60.\n" + rest,
+            "dropped root block": "\n".join(
+                line for line in big_full_text.splitlines()
+                if not line.startswith("[CONFIGURATION]")
+                and "Ext/Module.bsl" not in line
+                and "Т_КорневойПосле" not in line) + "\n",
+        }
+        for label, text in cases.items():
+            path = os.path.join(work, "cfe-case-" + label.replace(" ", "-") + ".txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            rc, _out, err = run_rc(REGISTRY, "-ExtensionPath",
+                                   big if label == "dropped root block" else ext,
+                                   "-CloseAgainst", path)
+            if rc != 2:
+                FAILURES.append(f"registry-builder on {label}: rc={rc} {err!r}")
 
         out = run(FORM_BASEDIFF, "-ExtensionPath", ext)
         expect("form-basediff", out, present=[

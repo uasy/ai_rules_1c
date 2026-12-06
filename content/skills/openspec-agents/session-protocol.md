@@ -35,4 +35,5 @@ screen. These steps come before the task itself and are not optional.
    after a denied `kill`, a script after a denied call): name it in the final report and continue
    with what does not need it.
 7. **Only then start the task.** When a later step would break a rule you listed, stop that step and
-   say so in the final report instead of working around it.
+   say so in the final report instead of working around it. The change's `tasks.md` is not yours to
+   tick: report evidence to the orchestrator, which owns acceptance and the DoD reconciliation.

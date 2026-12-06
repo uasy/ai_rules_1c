@@ -4,7 +4,7 @@ Builds the change registry required by `../SKILL.md` workflow step 1 — one row
 
 ## Why this exists
 
-Grouping objects into functional blocks by finding a *known* pattern first (an interceptor name already seen on a sibling object, a query already read for one report) and then checking which objects match it is a direction of search that structurally cannot find a second, differently-named mechanism on an object that has already been "explained" by the first mechanism found — there is no reason to go looking for it. The typical case: a document with two independent own interceptors — one matching a well-known "auto-create a registry entry" pattern shared by its siblings, and a second, differently-named `&ИзменениеИКонтроль` interceptor whose own insertion does something unrelated (its body may also write a different typical register, but such a write can be copied typical code rather than the extension's change — see `SKILL.md` step 1). A pass that searches by the first (already-known) name alone misses the second entirely, and misses a sibling document's *own* copy of the same second mechanism for the same reason. `cfe-diff -Mode A` already reads every own attribute/interceptor per object directly from the XML/BSL — the gap is not missing data, it is grouping that never walks that already-available list to completion.
+Grouping objects into functional blocks by finding a *known* pattern first (an interceptor name already seen on a sibling object, a query already read for one report) and then checking which objects match it is a direction of search that structurally cannot find a second, differently-named mechanism on an object that has already been "explained" by the first mechanism found — there is no reason to go looking for it. The typical case: a document with two independent own interceptors — one matching a well-known "auto-create a registry entry" pattern shared by its siblings, and a second, differently-named `&ИзменениеИКонтроль` interceptor whose own insertion does something unrelated (its body may also write a different typical register, but such a write can be copied typical code rather than the extension's change — see `SKILL.md` step 1). A pass that searches by the first (already-known) name alone misses the second entirely, and misses a sibling document's *own* copy of the same second mechanism for the same reason. `cfe-diff` already reads every own attribute/interceptor per object directly from the XML/BSL — the gap is not missing data, it is grouping that never walks that already-available list to completion.
 
 This tool inverts the search direction: enumerate everything a given object actually owns first, then classify each row — instead of finding a pattern and asking who else has it.
 
@@ -12,7 +12,7 @@ This tool inverts the search direction: enumerate everything a given object actu
 
 For every object in the extension tree (walking `<TypeDir>/*.xml` by the same type→directory map used elsewhere in this skill's tooling, then every other top-level folder, typed by its descriptor's root element — a type missing from the map still produces rows), plus the configuration's own modules in the root `Ext/`:
 
-1. Determines whether the object itself is `Adopted` (borrowed) via `ObjectBelonging` on its own top-level XML — same check as `cfe-diff -Mode A`, done independently here (this skill's tools are self-contained; see `AGENTS.md → Surgical Changes`).
+1. Determines whether the object itself is `Adopted` (borrowed) via `ObjectBelonging` on its own top-level XML — same check as `cfe-diff`, done independently here (this skill's tools are self-contained; see `AGENTS.md → Surgical Changes`).
 2. Lists every own top-level attribute / tabular section (children whose `ObjectBelonging` is not `Adopted`). A wholly-own object additionally gets one `own object` row with its child counts, so an object with no attributes and no module (an event subscription, a scheduled job, an enum) still reaches the registry.
 3. Scans every own BSL file (`ObjectModule.bsl`, `ManagerModule.bsl`, anything else under the object's own `Ext/` — walked recursively, which is what reaches a common form's `Ext/Form/Module.bsl` — every form's `Module.bsl`, and every `Commands/<Имя>/Ext/CommandModule.bsl`, which lives outside both `Ext/` and `Forms/`) for interceptor annotations (`&Перед`/`&После`/`&ИзменениеИКонтроль`/`&Вместо`).
 4. For every interceptor found, counts occurrences of `ОбъектМетаданных = Метаданные.X` / `ТипЗнч(...) = Тип(...)` and flags the row as `DISPATCHER` when more than one is found — `SKILL.md` step 1 requires decomposing a dispatcher by unique branch shape, which needs a human to read and group the branches; the tool only reports where to look and how many comparisons it found. **For `&ИзменениеИКонтроль` specifically, only comparisons inside `#Вставка`/`#КонецВставки` blocks are counted** — the rest of the routine's body is a verbatim copy of the current typical implementation (that is the whole point of this annotation, see `content/rules/extension-patterns.md`), so comparisons living in that copied-but-untouched text are not the extension's own dispatch logic and must not inflate the count. For every other annotation type the whole body counts, since it is the extension's own by construction.
@@ -29,36 +29,41 @@ Every generated row has an empty `Блок` column — filling it in is step 4's
 ## Usage
 
 ```
-python3 content/skills/1c-extension-analysis/tools/1c-change-registry-builder/scripts/registry-builder.py -ExtensionPath <path> [-Object "Type.Name"] [-CompareAgainst <report.md>] [-CloseAgainst <cfe-diff-A.txt>] [-GroupByModule]
+python3 content/skills/1c-extension-analysis/tools/1c-change-registry-builder/scripts/registry-builder.py -ExtensionPath <path> [-Object "Type.Name"] [-CompareAgainst <report.md>] [-CloseAgainst <cfe-diff-full.txt>] [-GroupByModule]
 ```
 
 - No `-Object` — walks the whole extension tree.
 - `-Object "Document.<Имя>"` — scopes to one object (fast, targeted re-check of a single object mid-analysis).
 - `-CompareAgainst <path>` — switches to coverage-check mode: generates the same rows, then checks whether the object name appears anywhere (plain substring search) in the given file, and prints only the ones that do **not** appear at all.
 - `-GroupByModule` — prints only the objects whose interceptors sit in two or more modules, with each module's annotations. It is the cheapest signal of a second, unrelated block inside one object, and on a family of sibling documents it can reveal a third mechanism. Run it at the start of step 1: got at the last step, after the report sections are on disk, the signal forces rewriting them.
-- `-CloseAgainst <file>` — closes the registry by set difference against a saved, complete `cfe-diff -Mode A` output of the same extension. Whole-extension runs only. Prints:
+- `-CloseAgainst <file>` — closes the registry by set difference against a saved **full inventory** `cfe-diff` overview run of the same extension. Whole-extension runs only. A saved run is a full inventory only when it is not paginated (no `[TRUNCATED]` and no `[INFO] Offset` line), names the borrowed objects without changes (`-Expand *`; the default folds them into counts), carries per-object details (no `Details omitted`), is not a `-Name` run narrower than the extension (the footer says `report narrowed to N of M object(s)`), covers exactly one extension, has no unresolved `[?]` object, and carries the `[CONFIGURATION]` root modules block exactly when the tree has root `Ext/*.bsl` modules. Save the two calls and pass the second:
+
+  ```
+  cfe-diff -ExtensionPath <ext> -Limit 1000000 -Expand * > cfe-diff-list.txt
+  cfe-diff -ExtensionPath <ext> -Limit 1000000 -Name "<every Type.Name from cfe-diff-list.txt>" > cfe-diff-full.txt
+  ```
+
+  Anything else — including a run cut by `| head`, which also looks complete — exits with code 2, and the message names the call it needs. It needs the Python port: the local `=== Unclassified files: N ===` sweep is what proves the report read the whole tree, and the upstream PowerShell report does not print it, so a `.ps1` run is refused — as is a report saved by an older port; regenerate it with the calls above. Prints:
   - `[UNACCOUNTED]` objects cfe-diff shows with own content and the registry does not mention, each with a reason: `module is empty (N bytes)`, `module is commented out in full (N lines)`, or a named gap of this tool;
   - registry objects cfe-diff does not show with own content: `[NESTED]` for a nested subsystem, which cfe-diff prints as a child line of its parent and which is not an error, `[CHECK]` for anything else;
   - objects whose only change is an extended `Predefined` list with adopted items only, which have no content by the predicate and are absent from the registry by design;
   - the zero-content borrowed objects as one `;;`-joined line, ready for `reference-finder -Object`;
   - `=== closure: N object(s) with content, M in registry, K unaccounted ===`.
 
-  It refuses a file without the final `=== Unclassified files: N ===` line and exits with code 2. A cfe-diff run cut by `| head` looks complete, and closing against it would close against part of the extension. Redirect cfe-diff to a file and pass the file.
-
   Without this, a module with no routine produces no row and no unclassified file, so the registry ends on `0 unclassified file(s)` with objects silently missing — a manager module commented out in full among them. Hunting symptoms instead of taking the difference yields mostly false candidates.
 
 ### Own-content predicate — the one source
 
-`SKILL.md` step 2 uses this predicate to tell zero-content adoptions from objects with own content. It is implemented once, in `cfe_object_content()`, and applied to each object's `cfe-diff -Mode A` lines:
+`SKILL.md` step 2 uses this predicate to tell zero-content adoptions from objects with own content. It is implemented once, in `cfe_object_content()`, and applied to the details of each object of a full-inventory `cfe-diff` report:
 
-| What cfe-diff prints for the object | Content? |
+| What the cfe-diff details show for the object | Content? |
 |---|---|
-| `[OWN]` object, or the configuration's root modules | **yes** |
-| only `ChildObjects: N borrowed items` | **no** |
-| `Extended: Predefined … no own items (adopted items only)`, alone or with the line above | **no** — say so explicitly in the report |
-| anything else: own children of any kind, an extended property with its detail, an interceptor, a module without interceptors, a changed form | **yes** |
+| `[OWN]` object, or the `[CONFIGURATION]` root modules row | **yes** |
+| no detail line — an unchanged borrowed object, named under `Borrowed without changes:` | **no** |
+| only `Extended: Predefined … no own items (adopted items only)` | **no** — say so explicitly in the report |
+| anything else: own children of any kind, an extended property with its detail, an interceptor or an own routine, a `(no interceptors)` line (a module that declares nothing), a changed form | **yes** |
 
-A module that exists but declares no interceptor counts as content: it is own code, and whether it is empty is the closure's question.
+A module that exists but declares nothing counts as content: it is own code, and whether it is empty is the closure's question.
 
 ## Known gaps — read before trusting the output as complete
 
@@ -71,13 +76,13 @@ A module that exists but declares no interceptor counts as content: it is own co
 
 ## Regression test
 
-`tools/tests/extension-tools-regression.py` (ruleset source) materializes a synthetic extension holding one instance of every construct listed above and checks the output of this tool, `cfe-diff -Mode A` and `reference-finder`. Run it after any change to one of them: `python3 -B tests/extension-tools-regression.py`.
+`tools/tests/extension-tools-regression.py` (ruleset source) materializes a synthetic extension holding one instance of every construct listed above and checks the output of this tool, `cfe-diff` and `reference-finder` — including the full-inventory refusals above. `tools/tests/cfe-diff-python-regression.py` covers the `cfe-diff` contract itself (modes, `-Name` / `-Expand`, paging, `-OutFile`, the detail budget, the form diff and the local inventory). Run both after a change to either tool: `python3 -B tests/extension-tools-regression.py` and `python3 -B tests/cfe-diff-python-regression.py`.
 
 ## Relationship to other tools in this skill
 
 Complementary to, not a replacement for:
 
-- `cfe-diff -Mode A` — the authoritative borrowed/own classification and the original source of the same per-object interceptor idea; this tool re-derives the same facts independently (skill self-containment) and adds the dispatcher-branch-count flag and the coverage-check mode, neither of which `cfe-diff` does.
+- `cfe-diff` — the authoritative borrowed/own classification and the original source of the same per-object interceptor idea; this tool re-derives the same facts independently (skill self-containment) and adds the dispatcher-branch-count flag and the coverage-check mode, neither of which `cfe-diff` does.
 - `1c-insert-blocks` — the `#Вставка` blocks this tool's `&ИзменениеИКонтроль` rows are filled from; it loads this tool's parsing, so the two agree on what a block is.
 - `1c-reference-finder` — answers *why* a zero-content adopted object was brought in at all; this tool only concerns objects/routines that already have own content, it does not explain zero-content adoptions.
 - `1c-dead-code-after-insert-checker` — finds unreachable code inside a routine; this tool finds the routine itself as a unit of the registry, regardless of whether any part of it is dead.

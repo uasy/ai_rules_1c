@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-# cfe-init v1.2 — Create 1C configuration extension scaffold (CFE)
+# cfe-init v1.13 — Create 1C configuration extension scaffold (CFE)
+# Python port of cfe-init.ps1 v1.13 (write_xml_file/write_utf8_bom: canonical writer).
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 """Generates minimal XML source files for a 1C configuration extension."""
-import sys, os, argparse, uuid
+import sys, os, re, argparse, uuid
 from xml.etree import ElementTree as ET
 
 def esc_xml(s):
-    return s.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace('"','&quot;')
+    # Element TEXT only: the platform keeps a quote and an apostrophe raw.
+    return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 
 def new_uuid():
     return str(uuid.uuid4())
 
-def write_utf8_bom(path, content):
+def write_xml_file(path, content):
+    """Configurator's dump canon: CRLF separators, no trailing line break, UTF-8 BOM."""
+    text = content.replace('\r\n', '\n').replace('\n', '\r\n').rstrip('\r\n')
     with open(path, 'w', encoding='utf-8-sig', newline='') as f:
-        f.write(content)
+        f.write(text)
+
+def format_rank(ver):
+    """"2.20" -> 220, "2.9" -> 209; string comparison is wrong ("2.9" > "2.17")."""
+    m = re.match(r'^(\d+)\.(\d+)$', ver or '')
+    return int(m.group(1)) * 100 + int(m.group(2)) if m else 0
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
@@ -56,6 +65,9 @@ def main():
 
     # --- Resolve ConfigPath ---
     base_lang_uuid = "00000000-0000-0000-0000-000000000000"
+    lang_name = "Русский"
+    lang_code = "ru"
+    role_suffix = "ОсновнаяРоль"
     if args.ConfigPath:
         config_path = args.ConfigPath
         if not os.path.isabs(config_path):
@@ -72,47 +84,80 @@ def main():
             sys.exit(1)
         cfg_dir = os.path.dirname(os.path.abspath(config_path))
 
-        # Read Language UUID from base config
-        base_lang_file = os.path.join(cfg_dir, "Languages", "Русский.xml")
-        if os.path.exists(base_lang_file):
-            try:
-                base_tree = ET.parse(base_lang_file)
-                base_root = base_tree.getroot()
-                for child in base_root:
-                    if child.tag.endswith('}Language') or child.tag == 'Language':
-                        base_lang_uuid = child.get('uuid', base_lang_uuid)
-                        print(f"[INFO] Base config Language UUID: {base_lang_uuid}")
-                        break
-            except Exception:
-                print(f"[WARN] Could not parse {base_lang_file}")
-        else:
-            print(f"[WARN] Base config language not found: {base_lang_file}")
-
-        # Read CompatibilityMode and InterfaceCompatibilityMode from base config
+        ns = {'md': 'http://v8.1c.ru/8.3/MDClasses'}
         try:
             base_cfg_tree = ET.parse(os.path.abspath(config_path))
-            base_cfg_root = base_cfg_tree.getroot()
-            fmt_ver = base_cfg_root.get("version")
-            if fmt_ver:
-                format_version = fmt_ver
-                print(f"[INFO] Base config format version: {format_version}")
-            ns = {'md': 'http://v8.1c.ru/8.3/MDClasses'}
-            compat_node = base_cfg_root.find('.//md:Configuration/md:Properties/md:CompatibilityMode', ns)
-            if compat_node is not None and compat_node.text:
-                compat = compat_node.text.strip()
-                print(f"[INFO] Base config CompatibilityMode: {compat}")
-            else:
-                print(f"[WARN] CompatibilityMode not found in base config, using default: {compat}")
-            ifc_node = base_cfg_root.find('.//md:Configuration/md:Properties/md:InterfaceCompatibilityMode', ns)
-            if ifc_node is not None and ifc_node.text:
-                ifc_mode = ifc_node.text.strip()
-                print(f"[INFO] Base config InterfaceCompatibilityMode: {ifc_mode}")
-            else:
-                ifc_mode = "TaxiEnableVersion8_2"
-                print(f"[WARN] InterfaceCompatibilityMode not found in base config, using default: {ifc_mode}")
         except Exception:
-            print(f"[WARN] Could not parse base config, using default CompatibilityMode: {compat}")
+            print(f"Could not parse base config: {config_path}", file=sys.stderr)
+            sys.exit(1)
+        base_cfg_root = base_cfg_tree.getroot()
+
+        # The base DefaultLanguage is controllable: an extension with another main
+        # language loads but is not applied. The name comes from DefaultLanguage, not
+        # from "Русский": a multilingual base may hold a non-main Русский.xml with a
+        # different UUID.
+        def base_prop(tag):
+            return base_cfg_root.find(f'.//md:Configuration/md:Properties/md:{tag}', ns)
+
+        def_lang = base_prop('DefaultLanguage')
+        m = re.match(r'^Language\.(.+)$', (def_lang.text or '').strip()) if def_lang is not None else None
+        if m:
+            lang_name = m.group(1)
+            print(f"[INFO] Base config DefaultLanguage: {lang_name}")
+        else:
+            print(f"[WARN] DefaultLanguage not found in base config, using default: {lang_name}")
+
+        base_lang_file = os.path.join(cfg_dir, "Languages", f"{lang_name}.xml")
+        if os.path.exists(base_lang_file):
+            try:
+                base_lang_root = ET.parse(base_lang_file).getroot()
+            except Exception:
+                print(f"[WARN] Could not parse {base_lang_file}")
+                base_lang_root = None
+            lang_el = None
+            if base_lang_root is not None:
+                for child in base_lang_root:
+                    if child.tag.endswith('}Language') or child.tag == 'Language':
+                        lang_el = child
+                        break
+            if lang_el is not None:
+                base_lang_uuid = lang_el.get('uuid', base_lang_uuid)
+                print(f"[INFO] Base config Language UUID: {base_lang_uuid}")
+                code_node = lang_el.find('md:Properties/md:LanguageCode', ns)
+                if code_node is not None and (code_node.text or '').strip():
+                    lang_code = code_node.text.strip()
+                else:
+                    print(f"[WARN] No LanguageCode in {base_lang_file}, using default: {lang_code}")
+            else:
+                print(f"[WARN] No <Language> element in {base_lang_file}")
+        else:
+            print(f"[WARN] Base config language not found: {base_lang_file} — "
+                  f"UUID left zero, LanguageCode defaults to {lang_code}")
+
+        # The main role follows the BASE script variant: English gives
+        # <Prefix>DefaultRole; the extension script variant stays Russian.
+        sv_node = base_prop('ScriptVariant')
+        if sv_node is not None and (sv_node.text or '').strip() == 'English':
+            role_suffix = "DefaultRole"
+
+        # Read format version, CompatibilityMode and InterfaceCompatibilityMode.
+        fmt_ver = base_cfg_root.get("version")
+        if fmt_ver:
+            format_version = fmt_ver
+            print(f"[INFO] Base config format version: {format_version}")
+        compat_node = base_prop('CompatibilityMode')
+        if compat_node is not None and compat_node.text:
+            compat = compat_node.text.strip()
+            print(f"[INFO] Base config CompatibilityMode: {compat}")
+        else:
+            print(f"[WARN] CompatibilityMode not found in base config, using default: {compat}")
+        ifc_node = base_prop('InterfaceCompatibilityMode')
+        if ifc_node is not None and ifc_node.text:
+            ifc_mode = ifc_node.text.strip()
+            print(f"[INFO] Base config InterfaceCompatibilityMode: {ifc_mode}")
+        else:
             ifc_mode = "TaxiEnableVersion8_2"
+            print(f"[WARN] InterfaceCompatibilityMode not found in base config, using default: {ifc_mode}")
     else:
         ifc_mode = "TaxiEnableVersion8_2"
         print("[WARN] Language ExtendedConfigurationObject set to zeros. Use -ConfigPath to auto-resolve from base config, or fix manually before loading.")
@@ -126,24 +171,55 @@ def main():
     # --- Synonym XML ---
     synonym_xml = ""
     if synonym:
-        synonym_xml = f"\r\n\t\t\t\t<v8:item>\r\n\t\t\t\t\t<v8:lang>ru</v8:lang>\r\n\t\t\t\t\t<v8:content>{esc_xml(synonym)}</v8:content>\r\n\t\t\t\t</v8:item>\r\n\t\t\t"
+        synonym_xml = f"\r\n\t\t\t\t<v8:item>\r\n\t\t\t\t\t<v8:lang>{esc_xml(lang_code)}</v8:lang>\r\n\t\t\t\t\t<v8:content>{esc_xml(synonym)}</v8:content>\r\n\t\t\t\t</v8:item>\r\n\t\t\t"
 
-    vendor_xml = esc_xml(vendor) if vendor else ""
-    version_xml = esc_xml(version) if version else ""
+    # Whole elements: with an empty value Configurator writes <Vendor/>, not an empty pair.
+    vendor_el = f"<Vendor>{esc_xml(vendor)}</Vendor>" if vendor else "<Vendor/>"
+    version_el = f"<Version>{esc_xml(version)}</Version>" if version else "<Version/>"
 
     # --- Role name ---
-    role_name = f"{name_prefix}ОсновнаяРоль"
+    role_name = f"{name_prefix}{role_suffix}"
 
-    # --- DefaultRoles XML ---
-    default_roles_xml = ""
+    # --- DefaultRoles element ---
+    default_roles_el = "<DefaultRoles/>"
     if not args.NoRole:
-        default_roles_xml = f'\r\n\t\t\t\t<xr:Item xsi:type="xr:MDObjectRef">Role.{role_name}</xr:Item>\r\n\t\t\t'
+        default_roles_el = ('<DefaultRoles>\r\n\t\t\t\t'
+                            f'<xr:Item xsi:type="xr:MDObjectRef">Role.{role_name}</xr:Item>'
+                            '\r\n\t\t\t</DefaultRoles>')
 
     # --- ChildObjects ---
-    child_objects_xml = f"\r\n\t\t\t<Language>Русский</Language>"
+    child_objects_xml = f"\r\n\t\t\t<Language>{esc_xml(lang_name)}</Language>"
     if not args.NoRole:
         child_objects_xml += f"\r\n\t\t\t<Role>{role_name}</Role>"
     child_objects_xml += "\r\n\t\t"
+
+    # Namespace declarations live in one variable: header edits (the pal namespace
+    # of format 2.21) are made here only.
+    xmlns_decl = ('xmlns="http://v8.1c.ru/8.3/MDClasses" '
+                  'xmlns:app="http://v8.1c.ru/8.2/managed-application/core" '
+                  'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" '
+                  'xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" '
+                  'xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" '
+                  'xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" '
+                  'xmlns:style="http://v8.1c.ru/8.1/data/ui/style" '
+                  'xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" '
+                  'xmlns:v8="http://v8.1c.ru/8.1/data/core" '
+                  'xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" '
+                  'xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" '
+                  'xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" '
+                  'xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" '
+                  'xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" '
+                  'xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" '
+                  'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+                  'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"')
+    f221_captions = ""
+    if format_rank(format_version) >= 221:
+        # 2.21 (8.5) added the palette namespace for <Color> of an enum value; it
+        # goes in place (after lf, before style), not at the end.
+        xmlns_decl = xmlns_decl.replace(
+            ' xmlns:style=',
+            ' xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette" xmlns:style=')
+        f221_captions = "\r\n\t\t\t<Caption/>\r\n\t\t\t<ShortCaption/>"
 
     class_ids = [
         "9cd510cd-abfc-11d4-9434-004095e12fc7",
@@ -163,7 +239,7 @@ def main():
 \t\t\t</xr:ContainedObject>\n"""
 
     cfg_xml = f'''<?xml version="1.0" encoding="UTF-8"?>
-<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="{format_version}">
+<MetaDataObject {xmlns_decl} version="{format_version}">
 \t<Configuration uuid="{uuid_cfg}">
 \t\t<InternalInfo>
 {contained_objects}\t\t</InternalInfo>
@@ -181,10 +257,10 @@ def main():
 \t\t\t\t<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>
 \t\t\t</UsePurposes>
 \t\t\t<ScriptVariant>Russian</ScriptVariant>
-\t\t\t<DefaultRoles>{default_roles_xml}</DefaultRoles>
-\t\t\t<Vendor>{vendor_xml}</Vendor>
-\t\t\t<Version>{version_xml}</Version>
-\t\t\t<DefaultLanguage>Language.Русский</DefaultLanguage>
+\t\t\t{default_roles_el}
+\t\t\t{vendor_el}
+\t\t\t{version_el}{f221_captions}
+\t\t\t<DefaultLanguage>Language.{esc_xml(lang_name)}</DefaultLanguage>
 \t\t\t<BriefInformation/>
 \t\t\t<DetailedInformation/>
 \t\t\t<Copyright/>
@@ -196,24 +272,24 @@ def main():
 \t</Configuration>
 </MetaDataObject>'''
 
-    # --- Languages/Русский.xml (adopted format) ---
+    # --- Languages/<main language>.xml (adopted format) ---
     lang_xml = f'''<?xml version="1.0" encoding="UTF-8"?>
-<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="{format_version}">
+<MetaDataObject {xmlns_decl} version="{format_version}">
 \t<Language uuid="{uuid_lang}">
 \t\t<InternalInfo/>
 \t\t<Properties>
 \t\t\t<ObjectBelonging>Adopted</ObjectBelonging>
-\t\t\t<Name>Русский</Name>
+\t\t\t<Name>{esc_xml(lang_name)}</Name>
 \t\t\t<Comment/>
 \t\t\t<ExtendedConfigurationObject>{base_lang_uuid}</ExtendedConfigurationObject>
-\t\t\t<LanguageCode>ru</LanguageCode>
+\t\t\t<LanguageCode>{esc_xml(lang_code)}</LanguageCode>
 \t\t</Properties>
 \t</Language>
 </MetaDataObject>'''
 
     # --- Role XML ---
     role_xml = f'''<?xml version="1.0" encoding="UTF-8"?>
-<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="{format_version}">
+<MetaDataObject {xmlns_decl} version="{format_version}">
 \t<Role uuid="{uuid_role}">
 \t\t<Properties>
 \t\t\t<Name>{esc_xml(role_name)}</Name>
@@ -229,9 +305,9 @@ def main():
     os.makedirs(lang_dir, exist_ok=True)
 
     # --- Write files ---
-    write_utf8_bom(cfg_file, cfg_xml)
-    lang_file = os.path.join(lang_dir, "Русский.xml")
-    write_utf8_bom(lang_file, lang_xml)
+    write_xml_file(cfg_file, cfg_xml)
+    lang_file = os.path.join(lang_dir, f"{lang_name}.xml")
+    write_xml_file(lang_file, lang_xml)
 
     # --- Role ---
     role_file = None
@@ -239,7 +315,7 @@ def main():
         role_dir = os.path.join(output_dir, "Roles")
         os.makedirs(role_dir, exist_ok=True)
         role_file = os.path.join(role_dir, f"{role_name}.xml")
-        write_utf8_bom(role_file, role_xml)
+        write_xml_file(role_file, role_xml)
 
     # --- Output ---
     print(f"[OK] Создано расширение: {name}")

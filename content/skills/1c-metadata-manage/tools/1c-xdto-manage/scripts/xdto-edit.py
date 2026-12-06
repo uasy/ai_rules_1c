@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-# xdto-edit v1.0 — Point edits of a 1C XDTO package
+# xdto-edit v1.9 — Point edits of a 1C XDTO package
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 #
-# Python port of xdto-edit.ps1 v1.0. Deviations from the .ps1:
-#   * the support guard lives centrally in tools/_shared/support_guard.py;
+# Python port of xdto-edit.ps1 v1.9. Deviations from the .ps1:
+#   * the support guard lives centrally in tools/_shared/support_guard.py
+#     (the .ps1 inlines the same logic, including the fail-closed reaction to an
+#     unreadable support state);
 #   * sibling scripts are looked up in this directory first (the 1c-rules bundle
 #     merges xdto-decompile / xdto-compile / xdto-validate into one skill), with
 #     the original ../../<skill>/scripts/ layout kept as a fallback;
 #   * XML rewrites preserve the prologue / epilogue / newline style of the
-#     original file byte for byte (lxml, unlike .NET XmlWriter, drops them).
+#     original file byte for byte (lxml, unlike .NET XmlWriter, drops them). This
+#     covers the v1.9 post-processing of empty elements and the encoding case,
+#     and already selects the target EOL from the destination file.
+# The v1.9 rule that a non-zero sibling validator is the run's exit code is ported
+# as is; a *missing* validator is refused before the first write (unless
+# -NoValidate is passed), the same preflight policy as role-compile / interface-edit.
 # Model operations still go through the decompile → edit XSD → compile
 # round-trip — the same deliberate exception to skill autonomy as the original tools:
 # a second emitter would drift from the first and break byte fidelity.
@@ -488,6 +495,13 @@ def main():
         with open(value_file, "r", encoding="utf-8-sig") as f:
             value = f.read().strip()
 
+    # Fail before the write, not after it: -NoValidate is the explicit escape.
+    if not args.NoValidate and not os.path.isfile(VALIDATE_SCRIPT):
+        sys.stderr.write("[ERROR] xdto-validate не найден по пути %s. Запуск остановлен до "
+                         "записи: используйте -NoValidate, чтобы выполнить правку без "
+                         "проверки.\n" % VALIDATE_SCRIPT)
+        sys.exit(1)
+
     support_guard.assert_edit_allowed(Pkg.dir, "editable")
 
     operation = args.Operation
@@ -575,16 +589,27 @@ def main():
                 pass
 
     # --- Validate ---
+    # A missing sibling validator or its non-zero exit is the run's result: the edit is
+    # already written, and exit 0 would hide that it was not checked (xdto-edit v1.9).
+    validate_exit_code = 0
     if not args.NoValidate:
         if os.path.isfile(VALIDATE_SCRIPT):
             print("")
             print("--- xdto-validate ---")
             sys.stdout.flush()
-            subprocess.run([sys.executable, VALIDATE_SCRIPT,
-                            "-PackagePath", os.path.join(Pkg.xdto_root, Pkg.name)])
+            proc = subprocess.run([sys.executable, VALIDATE_SCRIPT,
+                                   "-PackagePath", os.path.join(Pkg.xdto_root, Pkg.name)])
+            validate_exit_code = proc.returncode
+            if validate_exit_code != 0:
+                sys.stderr.write(
+                    "[ERROR] xdto-validate завершился с кодом %d: изменение записано, но "
+                    "проверка не пройдена. Разберите вывод выше перед загрузкой в базу.\n"
+                    % validate_exit_code)
         else:
-            print("[SKIP] xdto-validate не найден: %s" % VALIDATE_SCRIPT)
-    sys.exit(0)
+            sys.stderr.write("[ERROR] xdto-validate не найден по пути %s. Изменение записано, "
+                             "но НЕ проверено.\n" % VALIDATE_SCRIPT)
+            validate_exit_code = 1
+    sys.exit(validate_exit_code)
 
 
 if __name__ == "__main__":

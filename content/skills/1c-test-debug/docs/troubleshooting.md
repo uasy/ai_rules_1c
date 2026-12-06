@@ -62,4 +62,3 @@ it into smaller pieces, only repeats the crash.
 connected: with a file infobase served through an external web server, writes sent while a client
 session is connected can crash the worker. The standalone server (`1c-ibsrv-ops`) does not show
 this; run server-side checks before or after UI scenarios in any case.
-

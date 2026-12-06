@@ -1,133 +1,240 @@
-# Адаптация `dev` относительно апстрима
+# Адаптация `dev` относительно вендорского апстрима
 
-Ветка `dev` — это апстрим [`comol/ai_rules_1c`](https://github.com/comol/ai_rules_1c) (`main`) плюс изменения, перечисленные ниже. Файл нужен для синхронизаций: всё, чем `dev` отличается от апстрима, должно быть записано здесь вместе с причиной. Отличие без записи считается ошибкой синхронизации и приводится к апстриму.
+`dev` — это вендорский апстрим `4a8f523` (`comol/ai_rules_1c`, ветка `main`) плюс дельта, описанная
+ниже. Файл — **реестр текущей дельты**, а не хронология: что отличается от апстрима, зачем и что с этим
+делать при следующей синхронизации. Этапы, даты и числа проверок здесь не ведутся — они в
+`content/skills/1c-metadata-manage/docs/CHANGELOG.md`. Отличие без записи считается ошибкой
+синхронизации и приводится к апстриму.
 
 ## Принципы синхронизации
 
-1. **Апстрим — канон для своих файлов.** При расхождении в файле апстрима берётся версия апстрима, если отличие не записано в этом файле.
-2. **Синхронизация — merge `upstream/main` в `dev`.** «`main` / `master` обновлён» означает `upstream/main`.
-3. **Наши добавления в файлы апстрима — отдельными абзацами**, а не правкой его предложений. Правка внутри предложения апстрима даёт конфликт при каждой его правке этого предложения; отдельный абзац сливается чисто.
-4. **Ревизия пар после каждой синхронизации.** Для каждого `.ps1` или `.py`, изменённого апстримом или у нас, проводится полная ревизия второй половины пары — в обе стороны. Сверка идёт по содержимому: гейты `-DryRun`/`-Force`, защита поддержки, чтение `.dev.env`, способ записи XML, путь к валидатору. Версия в шапке скрипта при локальных правках не меняется и паритет не доказывает.
-5. **`.ps1` и остальные файлы инструментов апстрима — как в `main`.** Наши исправления живут в Python-портах, помечаются в коде комментарием `# Local:` и перечисляются здесь и в `content/skills/1c-metadata-manage/NOTICE.md`.
-6. **Ошибки апстрима, исправленные у нас, — кандидаты в support.** Когда апстрим исправит ошибку, наше отличие удаляется.
-7. **Инструменты сверх апстрима оставляются только по явному решению** и перечисляются здесь. Если у апстрима появился аналог, наш вариант приводится к нему.
-8. **MCP-серверы: канон — документация апстрима** `content/skills/mcp-1c-tools/docs/`. В наших навыках — только маршруты использования (какой инструмент отвечает на какой вопрос и что не годится); настройка сервера, имена аргументов и флаги развёртывания — у апстрима.
-9. **Навыки описывают только целевое поведение**: без истории проверок, дат сборок и условий совместимости. Провенанс инструмента — в его `docs/`.
-10. **Правки навыков из рабочих проектов.** Рабочий проект несёт установленную, как правило более старую, версию навыков; правки сверяются с версией установки. Сначала перенос как есть отдельным коммитом, затем редактура по этим принципам.
-11. **`AGENTS.md` не дополняется маршрутами наших навыков** — хост находит навыки по `description` в `SKILL.md`. После синхронизации бюджеты `tools/validate-rules.ps1` проверяются вручную: CI для `dev` их не проверяет. Это размер `AGENTS.md`, отдельного правила, набора полного цикла и стартового набора субагента (`AGENTS.md` + `subagent-core.md` + промпт агента), длина описаний навыков, агентов и правил; пределы — в параметрах валидатора.
-    Исключение: в набор полного цикла (`-HotPathMaxBytes`) входит наш абзац «Without `1c-data-mcp`» в Gate 3a (`content/rules/verification-gates.md`, 360 байт). Почему: в рабочих проектах нет `1c-data-mcp`, и без абзаца Gate 3a не выполняется никогда. Сейчас набор укладывается в лимит и с абзацем; если апстрим опустит лимит ниже, допустимое превышение — ровно этот абзац, всё сверх — ошибка. Пересчитывается при каждой синхронизации.
-12. **История `dev` переписывается только диапазоном `dev ^upstream/main ^origin/dev`.** Иначе меняются хэши коммитов апстрима, включая подписанные merge-коммиты, и следующая синхронизация приносит дубли.
-13. **Документы перед коммитом проверяются навыком `audit-review`.**
+1. **Апстрим — канон для своих файлов.** Расхождение в файле апстрима берётся в пользу апстрима, если
+   отличие не записано здесь.
+2. **Синхронизация — merge `upstream/main` в `dev`.** «`main` / `master` обновлён» означает
+   `upstream/main`.
+3. **Наши добавления в файлы апстрима — отдельными абзацами**, а не правкой его предложений: правка
+   внутри предложения даёт конфликт при каждой правке этого предложения у апстрима. Немногие
+   сознательные исключения перечислены в разделе E.
+4. **Ревизия пар после каждой синхронизации.** Для каждого `.ps1`/`.py`, изменённого апстримом или
+   нами, вторая половина пары сверяется по содержимому: гейты `-DryRun`/`-Force`, защита поддержки,
+   чтение `.dev.env`, способ записи XML, путь к валидатору. Версия в шапке паритет не доказывает.
+5. **Вендорские `.ps1` — как в `4a8f523`, кроме одного исключения.** Единственная изменённая пара —
+   `1c-meta-validate` (`meta-validate.ps1` и `meta-validate.py`): полная inline-регистрация
+   Managed-формы принимается, потому что канонический `cfe-transfer` пишет регистрацию в форме
+   источника. Правится валидатор, а не канонический писатель. Подробности — раздел B.
+6. **Вендорский Python — тоже канон.** Наши добавления — `.py` в
+   `content/skills/1c-metadata-manage/tools/` (список вендорских файлов и правки в них — раздел B) и
+   `.py`-инструменты наших собственных навыков (раздел A). Правки вендорских тестов — только те, что
+   записаны здесь: `tools/tests/python-ports-regression.py` (проверки портов и ослабленное правило
+   «у документированных команд есть `.py`»), `tools/tests/web-python-regression.py` (публикация
+   HTTP-сервисов расширений), `tools/tests/metadata-tools-regression.ps1` (случаи inline-регистрации
+   формы из раздела B).
+7. **Наши исправления живут в Python-портах** и помечены в коде `# Local:` или заголовком
+   `Deviation`, перечислены здесь и в `content/skills/1c-metadata-manage/NOTICE.md`.
+8. **Ошибки апстрима, исправленные у нас, — кандидаты в support.** Когда апстрим исправит ошибку,
+   наше отличие удаляется. Совпадение с апстримом отклонением не считается и здесь не описывается.
+9. **Инструменты сверх апстрима оставляются только по явному решению** и перечислены в разделе C.
+   Если у апстрима появился аналог, наш вариант приводится к нему.
+10. **MCP-серверы: канон — документация апстрима** `content/skills/mcp-1c-tools/docs/`. В наших
+    навыках — только маршруты использования (какой инструмент отвечает на какой вопрос и что не
+    годится); настройка сервера, имена аргументов и флаги развёртывания — у апстрима.
+11. **Навыки описывают только целевое поведение**: без истории проверок, дат сборок и условий
+    совместимости. Провенанс инструмента — в его `docs/`.
+12. **Правки навыков из рабочих проектов.** Рабочий проект несёт установленную, как правило более
+    старую, версию навыков; правки сверяются с версией установки. Сначала перенос как есть отдельным
+    коммитом, затем редактура по этим принципам.
+13. **`AGENTS.md` не дополняется маршрутами наших навыков** — хост находит навыки по `description` в
+    `SKILL.md`. После синхронизации бюджеты `tools/validate-rules.ps1` проверяются вручную: CI для
+    `dev` их не проверяет. Это размер `AGENTS.md`, отдельного правила, набора полного цикла и
+    стартового набора субагента (`AGENTS.md` + `subagent-core.md` + промпт агента), длина описаний
+    навыков, агентов и правил; пределы — в параметрах валидатора.
+    Исключение: в набор полного цикла (`-HotPathMaxBytes`) входит наш абзац «Without `1c-data-mcp`» в
+    Gate 3a (`content/rules/verification-gates.md`). Почему: в рабочих проектах нет `1c-data-mcp`, и
+    без абзаца Gate 3a не выполняется никогда. Если апстрим опустит лимит ниже, допустимое
+    превышение — ровно этот абзац, всё сверх — ошибка.
+14. **История `dev` переписывается только диапазоном `dev ^upstream/main ^origin/dev`.** Иначе
+    меняются хэши коммитов апстрима, включая подписанные merge-коммиты, и следующая синхронизация
+    приносит дубли.
+15. **Документы перед коммитом проверяются навыком `audit-review`.**
 
 ## Чек-лист после синхронизации
 
 - [ ] `git diff --name-status upstream/main dev` — каждый путь покрыт этим файлом.
 - [ ] Ревизия пар по изменённым `.ps1`/`.py` (принцип 4).
-- [ ] `python3 -B tools/tests/python-ports-regression.py --python-only`, `python3 -B tools/tests/web-python-regression.py` и `python3 -B tools/tests/extension-tools-regression.py` — без падений.
-- [ ] Бюджеты валидатора (принцип 11) не превышены, кроме исключения принципа 11. С `pwsh`: `tools/validate-rules.ps1 -HotPathMaxBytes <лимит апстрима + размер абзаца Gate 3a>`.
+- [ ] `python3 -B tools/tests/python-ports-regression.py --python-only`,
+      `python3 -B tools/tests/web-python-regression.py`,
+      `python3 -B tools/tests/extension-tools-regression.py` — без падений.
+- [ ] Бюджеты валидатора (принцип 13) не превышены, кроме исключения принципа 13.
+- [ ] Новые файлы апстрима в `tools/` не перетёрли наши правки из разделов B и C.
 
-## Обновление правил в рабочих проектах
+## Протокол установки (`AGENT-INSTALL.md`)
 
-Правила ставятся по протоколу `AGENT-INSTALL.md`. Без `pwsh` его выполняет агент с пониманием контекста: решения по каждому сомнительному файлу принимаются по содержимому, а не по флагу. Механику — копирование, преобразование frontmatter, пути, хэши, манифест — выполняет одноразовый код в scratchpad; в репозиторий он не кладётся (третий установщик рядом с `install.ps1` и протоколом).
+Правила ставятся по протоколу `AGENT-INSTALL.md`. Без `pwsh` его выполняет агент с пониманием
+контекста: решения по каждому сомнительному файлу принимаются по содержимому, а не по флагу. Механику
+— копирование, преобразование frontmatter, пути, хэши, манифест — выполняет одноразовый код в
+scratchpad; в репозиторий он не кладётся (третий установщик рядом с `install.ps1` и протоколом).
 
-1. **Сначала `dev`.** Синхронизация с апстримом и аудит завершены. Правки навыков, сделанные в проекте, перенесены в `dev` до обновления (принцип 10) — иначе обновление их заморозит или затрёт.
-2. **План, без записи на диск.** По каждому проекту: что добавится, обновится, удалится, останется нетронутым и что сомнительно — с причиной. Сомнительное решает пользователь.
-3. **Применение — только после согласия с планом.** Перед ним архив `.claude/`, `.codex/`, `AGENTS.md`, `CLAUDE.md`, `.ai-rules.json` и затронутых файлов вне проекта (`~/.codex/prompts/`). Код выполняет утверждённый план и ничего не решает сам.
-4. **Проверка.** Каждый файл — против источника с ожидаемым преобразованием, манифест — против диска, ссылки в установленных копиях, отсутствие `__pycache__`, проектные файлы не тронуты. Расхождения — в отчёт до работы в проекте.
+1. **Сначала `dev`.** Синхронизация с апстримом и аудит завершены. Правки навыков, сделанные в
+   проекте, перенесены в `dev` до обновления (принцип 12) — иначе обновление их заморозит или затрёт.
+2. **План, без записи на диск.** По каждому проекту: что добавится, обновится, удалится, останется
+   нетронутым и что сомнительно — с причиной. Сомнительное решает пользователь.
+3. **Применение — только после согласия с планом.** Перед ним архив `.claude/`, `.codex/`,
+   `AGENTS.md`, `CLAUDE.md`, `.ai-rules.json` и затронутых файлов вне проекта (`~/.codex/prompts/`).
+   Код выполняет утверждённый план и ничего не решает сам.
+4. **Проверка.** Каждый файл — против источника с ожидаемым преобразованием, манифест — против диска,
+   ссылки в установленных копиях, отсутствие `__pycache__`, проектные файлы не тронуты. Расхождения —
+   в отчёт до работы в проекте.
 
 Как поступать с файлами:
 
-- **Управляемый файл изменён на месте** (хэш ≠ `installedHash`): выяснить, что в правке. Перенесена в `dev` — взять из `dev`; не перенесена — сначала перенос. Молча помечать `userModified` нельзя: файл перестанет обновляться, а его копия для другого клиента разойдётся с ним.
-- **Проектные файлы с `userModified`** (`.mcp.json`, `.codex/config.toml`, `openspec/project.md`, `USER-RULES.md`, `memory.md`, `LLM-RULES.md`, `CLAUDE.md`): не перезаписывать и не генерировать заново.
-- **`.dev.env`**: только дописать недостающие ключи, значения не менять. `INFOBASE_ROLE` задаёт пользователь.
-- **Файлы OpenSpec** (`opsx/*`, `openspec-*`): обновляются из текущего бандла; неучтённая копия, совпадающая с файлом бандла байт в байт, берётся под управление, как это делает `install.ps1`.
-- **`__pycache__`**: не копировать (как и `install.ps1`); копию, оставшуюся в проекте от прошлой установки, удалить.
-- **Общие файлы вне проекта** (`~/.codex/prompts/*.md`) принадлежат манифестам нескольких проектов: их изменение после обновления первого проекта — не правка пользователя.
-- **Сироты манифеста** (источника в `dev` больше нет) удаляются. Файлы вне манифеста не трогаются без решения пользователя.
+- **Управляемый файл изменён на месте** (хэш ≠ `installedHash`): выяснить, что в правке. Перенесена в
+  `dev` — взять из `dev`; не перенесена — сначала перенос. Молча помечать `userModified` нельзя.
+- **Проектные файлы с `userModified`** (`.mcp.json`, `.codex/config.toml`, `openspec/project.md`,
+  `USER-RULES.md`, `memory.md`, `LLM-RULES.md`, `CLAUDE.md`): не перезаписывать и не генерировать
+  заново.
+- **`.dev.env`**: только дописать недостающие ключи, значения не менять. `INFOBASE_ROLE` задаёт
+  пользователь.
+- **Файлы OpenSpec** (`opsx/*`, `openspec-*`): обновляются из текущего бандла; неучтённая копия,
+  совпадающая с файлом бандла байт в байт, берётся под управление, как это делает `install.ps1`.
+- **`__pycache__`**: не копировать; копию, оставшуюся от прошлой установки, удалить.
+- **Общие файлы вне проекта** (`~/.codex/prompts/*.md`) принадлежат манифестам нескольких проектов.
+- **Сироты манифеста** (источника в `dev` больше нет) удаляются. Файлы вне манифеста не трогаются без
+  решения пользователя.
 
 ## A. Собственные навыки и агенты
 
-- `content/skills/1c-extension-analysis/` — анализ расширения конфигурации: зачем оно изменяет типовую, реестр изменений, отчёт для заказчика.
-- `content/skills/1c-ui-testing/` — UI-тестирование через тестовый клиент и менеджер тестирования платформы.
-  - Маршрут относительно UI-путей апстрима (`1c-qa-testing` / QA MCP, `1c-tester`, `1c-ui-regression`) — по принципу веба: интерактивная проверка идёт путями апстрима, сохранённые сценарии TestClient — нашим раннером. Отдельные тексты: раздел «Saved thin / thick client scenarios (TestClient)» в `content/rules/ui-testing-tools.md` (его читают `1c-tester`, шаг 4 `/deploy-and-test` и `/test-fix-loop`) и строка в списке «QA MCP Testing» в `content/agents/tester.md`; `UI_TESTING` (включая `essential`) распространяется и на прогоны TestClient.
-  - Почему: пути апстрима не знают сохранённых сценариев TestClient — без этих текстов агент повторяет их через QA MCP или браузер, а поведение толстого клиента без QA MCP уводит в веб. QA MCP в рабочих проектах не используется: его обвязка запуска клиента рассчитана на Windows, а наш менеджер тестирования — толстый клиент.
-  - Не кандидат в support: разделы имеют смысл только вместе с нашим навыком. При конфликте берётся текст апстрима, разделы переносятся на новое место.
-- `content/skills/1c-test-debug/` — проверки на тестовой базе без человека у экрана: код и журнал регистрации через отладочное расширение, HTTP-вызовы с учётными данными из `.dev.env`, `/CheckModules`. Раннер `1c-ui-testing` вызывает его `ib-errors.py` для диагностики.
-  - Gate 3a через `Dbg_Executor` — отдельными абзацами: «Without `1c-data-mcp`» в Gate 3a (`content/rules/verification-gates.md`) и фраза о планировании проверок в `content/rules/sdd-integrations.md`. Только при `TOOL_DATA=auto` и отсутствии `1c-data-mcp` в сеансе; `off` и `required` так не заменяются.
-  - Вид `unit` навыка `1c-ui-testing` как проверенный раннер проекта — отдельный абзац в `content/skills/1c-business-tests/SKILL.md`.
-  - Почему: в рабочих проектах нет `1c-data-mcp`, и без замены Gate 3a не выполняется никогда, а сдача работы требует подтверждения поведения (Gate 3a или UI). `1c-business-tests` велит взять раннер проекта, а наш спрятан в навыке UI-тестов.
-  - Не кандидат в support: абзацы имеют смысл только вместе с нашими навыками. При конфликте берётся текст апстрима, абзацы переносятся. Абзац в Gate 3a живёт в наборе правил полного цикла, запас которого почти исчерпан, — укорачивать его, а не расширять.
-- `content/skills/1c-ibsrv-ops/` — автономный сервер 1С (`ibsrv`) как публикация тестовой базы: создание базы и конфигурации сервера, публикация HTTP-сервисов конфигурации и расширений, запуск, перезапуск, остановка, сеансы и блокировки. На него опираются `1c-test-debug` и `1c-ui-testing`.
-  - Ключ `IBSRV_DIR` — отдельным блоком в `.dev.env.example` после `INFOBASE_PUBLISH_URL`. Почему: навык и `1c-test-debug` читают его, а установщик создаёт `.dev.env` из примера — без блока в новом проекте ключа нет. При конфликте берётся файл апстрима, блок переносится.
-- `content/skills/openspec-agents/` — порядок работы над изменением OpenSpec с агентами (`review.md`, `test-plan.md`, `verify.md`, дерево `openspec/tests/`) и неинтерактивный запуск агента через `claude -p`.
-- `content/skills/audit-review/` — проверка содержимого перед коммитом: утечки контекста и соответствие назначению файла.
-- `content/agents/extension-analyst.md` — субагент полного анализа расширения; зарегистрирован в `content/rules/subagents.md` (каталог агентов, счётчик агентов, тир `coding`) и в `content/rules/subagent-core.md` (read-only агенты).
-- `content/agents/openspec-tester.md`, `content/agents/openspec-implementer.md` — агенты навыка `openspec-agents`: тесты по спецификации и проверка, реализация задач изменения. Зарегистрированы в `content/rules/subagents.md` (каталог, счётчик, `allowParallel: false`, тир `coding`); владение артефактами — отдельным абзацем после таблицы в `content/rules/sdd-integrations.md`.
+- `content/skills/1c-extension-analysis/` — анализ расширения конфигурации: зачем оно изменяет типовую,
+  реестр изменений, отчёт заказчика; инструменты — только Python.
+- `content/skills/1c-ui-testing/` — UI-тестирование через тестовый клиент и менеджер тестирования
+  платформы. **Почему своё:** пути апстрима (QA MCP, web client) не знают сохранённых сценариев
+  TestClient, а QA MCP в рабочих проектах не используется (обвязка рассчитана на Windows, наш менеджер —
+  толстый клиент). **Что при синхронизации:** интерактивные проверки — путями апстрима; тексты про
+  TestClient — раздел «Saved thin / thick client scenarios» в `content/rules/ui-testing-tools.md` (читают
+  `1c-tester`, шаг 4 `/deploy-and-test`, `/test-fix-loop`) и строка «QA MCP Testing» в
+  `content/agents/tester.md`; разделы переносятся при конфликте. Не кандидат в support.
+- `content/skills/1c-test-debug/` — проверки на тестовой базе без человека у экрана (код и журнал
+  регистрации через отладочное расширение, HTTP-вызовы с `.dev.env`, `/CheckModules`); раннер
+  `1c-ui-testing` вызывает его `ib-errors.py`. **Почему своё:** в рабочих проектах нет `1c-data-mcp`.
+  **Что при синхронизации:** Gate 3a через `Dbg_Executor` — абзац «Without `1c-data-mcp`» в
+  `content/rules/verification-gates.md` и фраза в `content/rules/sdd-propose.md` (вслед за
+  абзацем-хозяином); вид `unit` как раннер проекта — абзац в `content/skills/1c-business-tests/SKILL.md`.
+  Абзац в Gate 3a укорачивать, а не расширять.
+- `content/skills/1c-ibsrv-ops/` — автономный сервер 1С (`ibsrv`) как публикация тестовой базы
+  (`1c-test-debug`, `1c-ui-testing`); ключ `IBSRV_DIR` — блоком в `.dev.env.example` после
+  `INFOBASE_PUBLISH_URL` (установщик создаёт `.dev.env` из примера).
+- `content/skills/openspec-agents/` — работа над изменением OpenSpec с агентами и неинтерактивный запуск
+  агента; `content/skills/audit-review/` — проверка содержимого перед коммитом.
+- `content/agents/extension-analyst.md`, `content/agents/openspec-tester.md`,
+  `content/agents/openspec-implementer.md` — наши субагенты; зарегистрированы правками внутри
+  предложений апстрима: счётчик и каталог агентов, `allowParallel`, тир `coding`
+  (`content/rules/subagents.md`), read-only список (`content/rules/subagent-core.md`), владение
+  артефактами — абзацем после таблицы в `content/rules/sdd-integrations.md`.
 
 ## B. Python-рантайм `1c-metadata-manage`
 
-Апстрим поставляет Python-точки входа для пяти команд метаданных и четырёх веб-команд `1c-web-ops`. `dev` поставляет Python-двойник для каждого инструмента, чтобы навык работал на Linux / macOS без PowerShell.
+**Политика.** Эталонный рантайм — PowerShell (`*.ps1`); наша дельта — `.py`-двойник рядом с тем же
+именем и ключами в стиле PowerShell (`-ObjectPath`, `-Force`, `-NoValidate`), чтобы документированная
+строка переносилась заменой `powershell.exe -File …ps1` на `python3 …py` (значение с ведущего `-` — как
+`-Flag=value`). Паттерны: точки входа — `<tool>/scripts/*.py`, приватные хелперы — `_*.py` там же,
+общие помощники — `_shared/*.py`, всё это в `content/skills/1c-metadata-manage/tools/`; проверки — в
+`tools/tests/` (корень репозитория). Числа входов и хелперов — из
+`tools/tests/python-ports-regression.py`, не из этой прозы.
 
-- **Порты:** `content/skills/1c-metadata-manage/tools/*/scripts/*.py`. Веб-команды `tools/1c-web-ops/` — реализация апстрима (`web_common.py`) без отличий. Не портирован `tools/_common/DevEnv.ps1` (его Python-аналог — `dev_env.py`).
-- **Общие помощники:** `tools/_common/Invoke-1CEdit.py`, `tools/_common/MetadataAddress.py`, `tools/_common/meta_dsl.py`, `tools/_common/platform_args.py`, `tools/_shared/support_guard.py`, `tools/_shared/xml_eol.py`.
-- **Документация:** `content/skills/1c-metadata-manage/SKILL.md` (уровни Python-портов, Python-обёртка preview), `content/skills/1c-metadata-manage/NOTICE.md` (локальные отличия портов), `content/skills/1c-metadata-manage/docs/CHANGELOG.md` (записи об изменениях портов), `content/skills/1c-metadata-manage/docs/edit-preview.md` (Python-обёртка и та же политика preview), `content/skills/1c-metadata-manage/docs/cf-manage.md` (вызов `dump-validate.py`), `content/skills/1c-metadata-manage/docs/template-manage.md` (абзац об `add-template.py`), `content/skills/1c-metadata-manage/docs/db-manage.md` (параметры `ibcmd` для базы в СУБД с пометкой «только Python»), `content/skills/1c-metadata-manage/docs/web-manage.md` (пункт о публикации HTTP-сервисов расширений), `content/commands/installfilesupdatescript.md` (раздел «Linux» для `install-files-update.py`).
-- **Тесты:** `tools/tests/python-ports-regression.py` и фикстура `tools/tests/fixtures/epf-with-template/`; `tools/tests/extension-tools-regression.py` — `cfe-diff -Mode A` и инструменты `1c-extension-analysis` на синтетическом расширении; в `tools/tests/web-python-regression.py` апстрима добавлен тест на `publishExtensionsByDefault` (у апстрима его нет). Проверка апстрима «ports: exactly the documented commands have a Python peer» у нас ослаблена до «у документированных команд есть `.py`»: `.py` есть у каждого инструмента, поэтому требование «больше ни у кого» к `dev` неприменимо.
+**Вендорские `.py` — не наши** (пути относительно `content/skills/1c-metadata-manage/tools/`; правятся
+только по записи ниже): `1c-form-compile/scripts/form-compile.py`,
+`1c-form-scaffold/scripts/{form-add,remove-form}.py`, `1c-meta-edit/scripts/meta-edit.py`,
+`1c-meta-validate/scripts/meta-validate.py`,
+`1c-web-ops/scripts/{web-info,web-publish,web-stop,web-unpublish,web_common}.py`, `_common/dev_env.py`.
 
-### Отличия портов от поведения апстрима
+**Наши правки в вендорских `.py`:**
 
-| Порт | Отличие | Почему |
+- `form-add.py` — перенос ключа `-RegisterExisting` (он уже есть в вендорском `form-add.ps1`): паритет,
+  не отклонение; встроенный guard сам читает `.dev.env` и хранит фолбэк `.v8-project.json` — логика
+  апстрима.
+- `remove-form.py` — `support_guard.assert_edit_allowed(owner, 'editable')` перед первой мутацией:
+  заблокированный объект отвергается и с `-Force`, `-DryRun` read-only; у вендорского `.ps1` гейта нет.
+- `meta-edit.py` — EPF/ERF проверяются Python-рантаймом `1c-epf-validate/scripts/epf-validate.py` без
+  `pwsh` (вендорский `.py` запускал `.ps1` через хост); `.ps1` не меняется.
+- `web_common.py` — маскирование учётных данных в логе Apache (`info`) и фолбэк корня на `.v8-project.json`.
+
+**Веб-команды `1c-web-ops`:** четыре CLI-входа (`web-info`, `web-publish`, `web-stop`, `web-unpublish`)
+совпадают с `4a8f523` байт в байт; локально адаптирован только `web_common.py` (см. выше); тест —
+`tools/tests/web-python-regression.py` (фикстуры и подменённые процессы, не живой Apache/1C).
+
+**Отличия портов от поведения апстрима** (только реальные расхождения):
+
+| Порт | Отличие | Почему / что при синхронизации |
 |---|---|---|
-| `cf-edit.py`, `cfe-borrow.py`, `subsystem-compile.py`, `subsystem-edit.py`, `interface-edit.py`, `form-edit.py`, `add-help.py`, `add-template.py` | При перезаписи существующего XML сохраняется стиль строк файла; вставленные отступы не записываются как `&#13;` (`xml_eol.py`) | `lxml` при разборе приводит CRLF к LF и сериализует CR в тексте как `&#13;` |
-| `form-compile.py` | Регистрация формы в объекте сохраняет стиль строк файла объекта | Чтение в текстовом режиме приводит CRLF к LF |
-| `form-edit.py` | Операции `removeElements` / `removeCommands`: удаление элементов и команд формы по имени. Сначала проверяется весь план; неизвестное имя, команда, на которую ещё ссылается элемент, или элемент, на который ссылается другой, останавливают прогон без записи. Пустые `ChildItems` / `Commands` удаляются, обработчики в `Module.bsl` перечисляются, но не трогаются | У `form-edit.ps1` удаления нет, а ручная правка `Form.xml` запрещена правилами. Только в `.py`: `.ps1` как в `main`; кандидат в upstream |
-| `add-template.py` | `-ObjectName` принимает путь к XML объекта | Так же, как `add-template.ps1` апстрима |
-| `remove-template.py` | Гейт `-DryRun` / `-Force`, предварительный разбор, атомарная запись корневого XML | Так же, как `remove-template.ps1` апстрима |
-| `meta-edit.py` | Отказ на `add-template` называет и `add-template.py` | У апстрима сказано, что Python-версии нет; `dev` её поставляет |
-| `support_guard.py` | Режим защиты берётся только из `SUPPORT_GUARD` в `.dev.env`, без обращения к `.v8-project.json` | `.dev.env` — единственный источник рабочих параметров проекта |
-| `install-files-update.py` | Таймер systemd пользователя вместо задачи планировщика Windows; зеркалирование на Python вместо `robocopy /MIR`, неизменённые файлы не перезаписываются; отказ на символических ссылках; `1cv8` — `PLATFORM_PATH/bin/1cv8` или `PLATFORM_PATH/1cv8`. В `content/commands/installfilesupdatescript.md` — отдельные абзацы: «**Linux.**» после вводной части (переадресует на раздел «Linux») и раздел «Linux» в конце; текст апстрима не тронут | У `.ps1` нет Linux-варианта; таймер без linger, как и задача Windows, работает только в сеансе пользователя — конфигуратору нужен дисплей. Неперезапись неизменённых файлов не заставляет MCP переиндексировать весь каталог. |
-| `cfe-diff.py` | Режим A показывает всё, что несёт заимствованный объект: свои дочерние объекты любого вида (владение «голых» имён — по их собственному описанию), свойства из `<xr:PropertyState>` с подробностями, добавленный `Content` подсистемы, отличия заимствованной формы от `<BaseForm>`; модули ищутся рекурсивно в `Ext/`, в `Commands/` и в корневом `Ext/`; `Language` и типы вне карты не пропускаются; в конце — файлы, которые ни одна строка не разобрала (`[UNCLASSIFIED]`) | `cfe-diff.ps1` апстрима молча пропускает это, и инвентаризация расширения выходит неполной. Закреплено `tools/tests/extension-tools-regression.py`; кандидат в upstream |
-| `db-run.py` | Флаги `-Out`, `-Wait` и `-ClientKind` | В пакетном режиме ошибки запуска видны только в `/Out`; `-Wait` возвращает код завершения клиента; `-ClientKind thin` запускает тонкий клиент — толстый к автономному серверу (`ibsrv`) не подключается |
-| `db-create.py`, `db-load-dt.py`, `db-load-xml.py`, `db-update.py` (+ `ibcmd_connection()` в `_common/platform_args.py`) | Ветка `ibcmd` работает с базой в СУБД без кластера 1С (`-Dbms`, `-DbServer`, `-DbName`, `-DbUser`, `-DbPassword`, `-IbcmdDataPath`, `-IbcmdTempPath`); `db-create` — `-Locale` и `-PageSize`; `db-update` и `db-load-xml` — `-SessionTerminate`; `db-load-xml -UpdateDB` применяет загруженное расширение | Тестовая база в PostgreSQL без кластера — только через `ibcmd`, а у апстрима эта ветка умеет лишь файловую базу. Только в `.py`: `.ps1` остаются как в `main`; кандидат в upstream |
-| `content/skills/img-grid-analysis/scripts/overlay-grid.py` | Отклоняет `--cols <= 0` и `--rows < 0`, строит минимум одну строку сетки, выводит UTF-8 | Исправление ошибок; кандидат в support |
+| `form-edit.py` | Локально: `removeElements` / `removeCommands` — совместимое написание канонических `remove` (та же проверка плана, при отказе ничего не пишется); запись двух файлов (`Form.xml` и `Form/Module.bsl`) одной ограниченной транзакцией: staging, при сбое второго файла первый восстанавливается, при неудачном откате остаётся `<файл>.recover`. **Best-effort, не crash-atomic** | Канонический `.ps1` пишет два файла без общей транзакции и без этого написания операций |
+| `meta-validate.py` + `.ps1` | В оба рантайма добавлен приём **полной** inline-регистрации Managed-формы: собственный корректный uuid, `Properties/Name`, `FormType=Managed` и те же отдельные файлы дескриптора и тела; legacy-формы (Ordinary, без uuid, без файлов) по-прежнему отказ 6a–6d, новые inline-входы разбираются парсером с запретом DOCTYPE/DTD | Канонический `cfe-transfer` пишет регистрацию формой источника, то есть inline для inline-источника; без приёма канонический вывод не проходит собственный валидатор. Правится валидатор, не писатель. Кандидат в upstream; тесты — `tools/tests/metadata-tools-regression.ps1` |
+| `support_guard.py` | Режим — только из `SUPPORT_GUARD` в `.dev.env`, без `.v8-project.json`; нечитаемый `ParentConfigurations.bin` >32 байт — неизвестное состояние (`deny` отказ, `warn` предупреждение и продолжение, `off` осознанное продолжение), read-only статус возвращает «состояние поддержки не определено», файл ≤32 байт — снято с поддержки | Сознательно строже встроенных копий guard: у них приоритет `.dev.env`, но фолбэк `.v8-project.json` сохранён. Ответ одного инструмента не переносится на другой; унификация — отдельное решение |
+| `cfe-diff.py` | Инвентарь шире отчёта апстрима: свои дочерние объекты любого вида, свойства из `<xr:PropertyState>`, добавленный `Content` подсистемы, отличия формы от `<BaseForm>`, рекурсивный поиск модулей, `Language` и типы вне карты не пропускаются, в конце — `[UNCLASSIFIED]` | Апстрим это молча пропускает, инвентаризация выходит неполной. Кандидат в upstream; закреплено `tools/tests/extension-tools-regression.py` |
+| `cfe-transfer.py` | Порт `cfe-transfer.ps1`. Отклонения: явно выбранный adopted-ребёнок даёт MANUAL «adopted child…» вместо «нет записи» у апстрима (записей в обоих случаях 0 — диагностика строже); запись — одна staged-транзакция с **best-effort** откатом (бэкапы сохраняются при неудачном восстановлении), не crash-atomic | Диагностика сохранена сознательно; откат — локальная гарантия, а не обещание атомарности. Платформа/PowerShell в проверке не участвуют — только staged `meta-validate` |
+| `cfe-borrow.py` | Отчёт следует семантике статусов канона, но не его байтам; новый XML — в экспортном стиле, существующий сохраняет BOM и переводы строк; конфликтные артефакты и бэкапы — локальные страховки; запись частичная (без отката и crash-atomic), `-Actualize` делает бэкап XML перед перезаписью | Вложенное ограничение канона сохранено: переименованная колонка табличной части не разрешается по uuid. Порт не сертифицирован: ветки закреплены focused-тестом, полного branch-by-branch аудита против канона нет |
+| `db-run.py` | Флаги `-Out`, `-Wait`, `-ClientKind thin` | В пакетном режиме ошибки запуска видны только в `/Out`; `-Wait` возвращает код завершения клиента; `-ClientKind thin` запускает тонкий клиент — толстый к автономному серверу (`ibsrv`) не подключается |
+| `db-create.py`, `db-load-dt.py`, `db-load-xml.py`, `db-update.py` (+ `ibcmd_connection()` в `_common/platform_args.py`) | Ветка `ibcmd` для базы в СУБД без кластера (`-Dbms`, `-DbServer`, `-DbName`, `-DbUser`, `-DbPassword`, `-IbcmdDataPath`, `-IbcmdTempPath`); `db-create` — `-Locale`, `-PageSize`; `db-update`/`db-load-xml` — `-SessionTerminate`; `db-load-xml -UpdateDB` применяет расширение | У апстрима ветка умеет только файловую базу. Только `.py`; `.ps1` остаются как в `main`; кандидат в upstream |
+| `install-files-update.py` | Таймер systemd пользователя вместо задачи планировщика; зеркалирование на Python вместо `robocopy /MIR`, неизменённые файлы не перезаписываются; отказ на симлинках; `1cv8` — `PLATFORM_PATH/bin/1cv8` или `PLATFORM_PATH/1cv8` | У `.ps1` нет Linux-варианта; таймер, как и задача Windows, работает только в сеансе пользователя. В `content/commands/installfilesupdatescript.md` — абзац «**Linux.**» и раздел «Linux»; текст апстрима не тронут |
+| `mxl-render.py` | Не порт GDI+: собственный приблизительный бэкенд (SVG + предустановленный headless Chrome/Chromium), метрики текста браузерные | PNG — эскиз; вердикт по ширине A4 считается по платформенным единицам, а не по пикселям; визуальный паритет с Windows не проверен. Настоящее отклонение, не кандидат в support |
+| `overlay-grid.py` (навык `img-grid-analysis`) | Отклоняет `--cols <= 0` и `--rows < 0`, строит минимум одну строку сетки, выводит UTF-8 | Исправление ошибки; кандидат в support |
 
-Каждое отличие отмечено в коде комментарием `# Local:` или заголовком `Deviation`.
+**Документация портов** (правится вместе с ними): `content/skills/1c-metadata-manage/SKILL.md`,
+`docs/{runtime-selection,CHANGELOG,edit-preview,cf-manage,template-manage,cfe-manage,db-manage}.md`,
+`NOTICE.md`, `content/commands/installfilesupdatescript.md`; тесты — раздел ниже.
+
+**Тесты портов:** `python-ports-regression.py`, `web-python-regression.py`, `extension-tools-regression.py`,
+`form-emit-bridge-parity.py`, `cfe-transfer-python-regression.py`, `form-decompile-python-regression.py` и
+фикстура `tools/tests/fixtures/epf-with-template/`; правило апстрима «ports: exactly the documented
+commands have a Python peer» ослаблено до «у документированных команд есть `.py`».
 
 ## C. Собственные инструменты сверх апстрима
 
-- `tools/1c-cfe-manage/scripts/cfe-build.ps1`, `cfe-build.py` и раздел о сборке в `content/skills/1c-metadata-manage/docs/cfe-manage.md` — сборка `.cfe` из XML через одноразовую базу. У апстрима то же делается цепочкой `db-ops` вручную.
-- `tools/1c-form-decompile/` (`form-decompile.ps1`, `form-decompile.py`) и раздел «Decompile» в `content/skills/1c-metadata-manage/docs/form-manage.md` — черновик DSL из существующего `Form.xml`. Аналога у апстрима нет.
-- `tools/1c-db-ops/scripts/db-check.py` и раздел «11. Designer Checks» в `content/skills/1c-metadata-manage/docs/db-manage.md` — лестница проверок Конфигуратора из `content/rules/designer-batch-checks.md` (`/CheckModules` → `/CheckCanApplyConfigurationExtensions` → `/CheckConfig`) с вердиктом по трём признакам. Только Python, `.ps1` нет. Аналога у апстрима нет.
+- `tools/1c-cfe-manage/scripts/cfe-build.ps1`, `cfe-build.py` и раздел о сборке в
+  `content/skills/1c-metadata-manage/docs/cfe-manage.md` — сборка `.cfe` из XML через одноразовую базу;
+  у апстрима то же делается цепочкой `db-ops` вручную.
+- `tools/1c-db-ops/scripts/db-check.py` и раздел «Designer Checks» в
+  `content/skills/1c-metadata-manage/docs/db-manage.md` — лестница проверок Конфигуратора из
+  `content/rules/designer-batch-checks.md`; только Python, `.ps1` нет.
 
 ## D. Документация, точнее апстрима
 
-Скрипты, которые описывают эти документы, совпадают с `main`; расходится только описание. Оставлено, кандидаты в support.
+Уточнения параметров и операций: скрипты совпадают с `main`, расходится только описание. Это
+**кандидат в support**: при синхронизации берётся текст апстрима, уточнение переносится заново.
 
-| Документ | Отличие |
+| Документ | Что уточнено |
 |---|---|
-| `content/skills/1c-metadata-manage/docs/cf-manage.md` | Описывает параметры `cf-init` (`-Synonym`, `-Version` и др.), операции `cf-edit` `set-panels` / `set-home-page` и параметры `cf-info` (`-Mode`, `-Section`, `-Limit`, `-Offset`, `-OutFile`) — всё это есть в скриптах |
-| `content/skills/1c-metadata-manage/docs/template-manage.md` | Описывает `-SetMainSKD` и тип `DataCompositionSchema` у `add-template` |
-| `content/skills/1c-metadata-manage/docs/skd-manage.md`, `content/skills/1c-metadata-manage/tools/1c-skd-info/modes-reference.md` | Описывают `skd-info -Raw` |
-| `content/skills/1c-metadata-manage/docs/meta-manage.md` | Раздел о составных типах атрибутов |
+| `docs/cf-manage.md` | Параметры `cf-init` (`-Synonym`, `-Version` и др.), операции `cf-edit` `set-panels` / `set-home-page` с форматом значения, параметры `cf-info` (`-Mode`, `-Section`, `-Limit`, `-Offset`, `-OutFile`), рецепт `cf-init → cf-info → cf-validate` |
+| `docs/template-manage.md` | `-SetMainSKD` и тип `DataCompositionSchema` у `add-template` |
+| `docs/skd-manage.md`, `tools/1c-skd-info/modes-reference.md` | `skd-info -Raw` — дословный текст запроса, без заголовков и усечения `-Limit`, с round-trip сценарием через `skd-edit -Operation set-query` |
+| `docs/meta-manage.md` | Раздел о составных типах атрибутов (`+` в shorthand, массив в JSON DSL) |
 
 ## E. Правки внутри предложений апстрима
 
-Принцип 3 нарушен в этих местах сознательно или отложенно. При конфликте берётся текст апстрима и правка повторяется; отложенные со временем выносятся в отдельные абзацы.
+Принцип 3 нарушен здесь сознательно. При конфликте берётся текст апстрима и правка повторяется.
 
-- Неизбежные — счётчики и списки агентов: `content/rules/subagents.md` (число агентов, `allowParallel`, список тира `coding`), `content/rules/subagent-core.md` (список read-only агентов).
-- Отложенные:
-  - `content/skills/1c-metadata-manage/SKILL.md`: таблица Python-рантайма заменена таблицей уровней, строка маршрута «Databases», слово «yet» в абзаце «A missing runtime…»;
-  - `content/skills/1c-metadata-manage/NOTICE.md`: число Python-точек входа, фраза «Other tool commands remain PowerShell-only»;
-  - `content/skills/1c-metadata-manage/docs/edit-preview.md`: заголовок, упоминание `MetadataAddress.py`, пункт о Python-обёртке;
-  - `content/skills/1c-metadata-manage/docs/cfe-manage.md`: заголовок и вводное предложение;
-  - `content/skills/1c-metadata-manage/docs/cf-manage.md`, `template-manage.md`, `skd-manage.md`: строки команд и таблиц из раздела D.
+- `content/rules/subagents.md` — счётчик агентов, `allowParallel` и строки каталога для наших агентов;
+  `content/rules/subagent-core.md` — список read-only агентов (`1c-extension-analyst`).
+- `content/agents/arch-reviewer.md`, `developer.md`, `error-fixer.md` — описания сокращены; это
+  удерживает суммарный бюджет описаний агентов (`-AgentDescriptionTotalMaxBytes`, 3072 байта) при трёх
+  наших агентах. Исходная мотивация сокращения в репозитории не зафиксирована; при снятии исключения
+  сначала пересчитать бюджеты `tools/validate-rules.ps1` — иначе он упадёт.
+- `content/skills/1c-metadata-manage/SKILL.md` — строка маршрута «Databases» (таблица рантаймов — в
+  `docs/runtime-selection.md`).
+- `content/skills/1c-metadata-manage/NOTICE.md` — заголовок «Hardened metadata Python entry points» (без
+  счёта) и замена фразы «Other tool commands remain PowerShell-only» на «`.py` есть у каждого».
+- `content/skills/1c-metadata-manage/docs/edit-preview.md` — заголовок, `MetadataAddress.py`, пункт о
+  Python-обёртке; `docs/cfe-manage.md` — заголовок и вводное предложение (Build) и уточнение про
+  перезапись `Module.bsl` при `-Actualize`.
+- `content/skills/1c-metadata-manage/docs/cf-manage.md` — строка команды `cf-info` и строки таблиц из
+  раздела D; `docs/skd-manage.md` — строка `-Raw`; `docs/meta-manage.md` — валидатор EPF/ERF без `pwsh`.
 
-## F. Известные ошибки апстрима без локального исправления
+## F. Известные ошибки апстрима
 
 Кандидаты в support; до исправления обходятся.
 
-- `1c-graph-metadata-mcp`: `explain_graph_entity` отвечает `not_found` на `node_id`, который сам выдал `resolve_graph_entity`; `get_object_dossier` смешивает слои основной конфигурации и расширения в один список; в графе нет процедур модулей общих форм (`CommonForms/*/Ext/Form/Module.bsl`). Обход описан в `content/skills/1c-extension-analysis/SKILL.md → MCP usage`.
-- `tools/tests/python-ports-regression.py`: проверка «docs: the skill documents the Python runtime» читает только `SKILL.md`, а таблицу рантаймов апстрим перенёс в `docs/runtime-selection.md` — у апстрима тест падает. У нас проверка читает оба файла.
-
-## Этот файл
-
-- `adaptation.md` — перечень отличий и принципы синхронизации.
+- `1c-graph-metadata-mcp`: `explain_graph_entity` отвечает `not_found` на `node_id`, который сам выдал
+  `resolve_graph_entity`; `get_object_dossier` смешивает слои конфигурации и расширения; нет процедур
+  общих форм (`CommonForms/*/Ext/Form/Module.bsl`). Обход —
+  `content/skills/1c-extension-analysis/SKILL.md → MCP usage`.
+- `tools/tests/python-ports-regression.py`: проверка «docs: the skill documents the Python runtime»
+  читает только `SKILL.md`, хотя таблица рантаймов теперь в `docs/runtime-selection.md` — у апстрима она
+  падает; у нас читает оба файла (правка теста, не поведения инструментов).

@@ -89,6 +89,11 @@ class WebRegression(unittest.TestCase):
         self.assertEqual("/demo", root.get("base"))
         self.assertIn('Pwd="secret<&value";', root.get("ib"))
         self.assertIn(str(self.ib), root.get("ib"))
+        # Extension services are published on both service kinds: without the flag on <ws>
+        # a SOAP service of an extension answers 500, on <httpServices> an HTTP one 404.
+        ns = "{http://v8.1c.ru/8.2/virtual-resource-system}"
+        self.assertEqual("true", root.find(ns + "ws").get("publishExtensionsByDefault"))
+        self.assertEqual("true", root.find(ns + "httpServices").get("publishExtensionsByDefault"))
         self.assertEqual(0, self.publish()[0])
         self.assertEqual(text, self.conf.read_text(encoding="utf-8"))
         self.assertEqual(2, self.syntax.call_count)
@@ -204,15 +209,172 @@ class WebRegression(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertEqual(["demo"], sorted(p.name for p in (self.apache / "publish").iterdir()))
 
-    def test_info_lists_services_but_never_password(self):
+    def test_info_lists_services_and_extension_flag_but_never_password(self):
         self.assertEqual(0, self.publish("-Password", "top-secret")[0])
         before = self.snapshot()
         code, output = self.run_tool("info")
         self.assertEqual(0, code, output)
         self.assertIn("demo:", output)
-        self.assertIn("OData WS HTTP", output)
+        # Our VRD sets publishExtensionsByDefault on both service kinds: the info line marks
+        # extension services on the SOAP (<ws>) and HTTP nodes (.ps1 web-info.ps1 L161-169).
+        self.assertIn("OData WS+ext HTTP+ext", output)
         self.assertNotIn("top-secret", output)
         self.assertEqual(before, self.snapshot())
+
+        # Negative case: the same publication without the flags must not claim +ext.
+        vrd = self.apache / "publish/demo/default.vrd"
+        root = ET.parse(vrd).getroot()
+        ns = "{http://v8.1c.ru/8.2/virtual-resource-system}"
+        for tag in ("ws", "httpServices"):
+            node = root.find(ns + tag)
+            node.attrib.pop("publishExtensionsByDefault")
+        vrd.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        code, output = self.run_tool("info")
+        self.assertEqual(0, code, output)
+        self.assertIn("OData WS HTTP", output)
+        self.assertNotIn("+ext", output)
+        self.assertNotIn("top-secret", output)
+
+    def test_matching_database_record_v8path_wins_over_root_v8path(self):
+        previous = Path.cwd()
+        filename = "wsap24.dll" if os.name == "nt" else "wsap24.so"
+        record = self.base / "Platform Record"
+        (record / "bin").mkdir(parents=True)
+        (record / "bin" / filename).write_bytes(b"fixture")
+        (self.base / ".v8-project.json").write_text(json.dumps({
+            "v8path": str(self.module.parent.parent),
+            "databases": [{"path": self.ib.name, "v8path": str(record)}],
+        }), encoding="utf-8")
+        try:
+            os.chdir(self.base)
+            code, output = self.run_tool("publish", "-InfoBasePath", str(self.ib),
+                                         "-AppName", "record")
+            self.assertEqual(0, code, output)
+            text = self.conf.read_text(encoding="utf-8")
+            self.assertIn(web.apache_quote(record / "bin" / filename), text)
+            self.assertNotIn(web.apache_quote(self.module), text)
+            # The record match is what the .ps1 does (web-publish.ps1 L181-196, L212-213).
+            self.assertEqual(str(record), web.find_project_db(str(self.ib))["v8path"])
+        finally:
+            os.chdir(previous)
+
+    def test_dev_env_platform_path_wins_over_record_v8path(self):
+        previous = Path.cwd()
+        filename = "wsap24.dll" if os.name == "nt" else "wsap24.so"
+        record = self.base / "Platform Record"
+        environment = self.base / "Platform Env"
+        for platform in (record, environment):
+            (platform / "bin").mkdir(parents=True)
+            (platform / "bin" / filename).write_bytes(b"fixture")
+        (self.base / ".v8-project.json").write_text(json.dumps({
+            "databases": [{"path": self.ib.name, "v8path": str(record)}],
+        }), encoding="utf-8")
+        (self.base / ".dev.env").write_text(f'PLATFORM_PATH="{environment}"\n', encoding="utf-8")
+        try:
+            os.chdir(self.base)
+            code, output = self.run_tool("publish", "-InfoBasePath", str(self.ib),
+                                         "-AppName", "env")
+            self.assertEqual(0, code, output)
+            text = self.conf.read_text(encoding="utf-8")
+            self.assertIn(web.apache_quote(environment / "bin" / filename), text)
+            self.assertNotIn(web.apache_quote(record / "bin" / filename), text)
+        finally:
+            os.chdir(previous)
+
+    def test_info_masks_credentials_in_error_log(self):
+        self.assertEqual(0, self.publish("-Password", "hunter2")[0])
+        (self.base / ".dev.env").write_text("IB_PASSWORD=envSecret9\n", encoding="utf-8")
+        log = self.apache / "logs/error.log"
+        log.write_text(
+            '[Wed] [core:error] connect File="C:/Base";Usr="u";Pwd="SECRET-PWD"; failed\n'
+            "[Wed] [core:crit] authentication with hunter2 and envSecret9 rejected\n"
+            '[Wed] [core:crit] argv --password "FIRST SECOND" --pwd \'THIRD FOURTH\' '
+            '--password="FIFTH SIXTH"\n',
+            encoding="utf-8")
+        previous = Path.cwd()
+        try:
+            os.chdir(self.base)  # .dev.env is the project root the command runs from
+            code, output = self.run_tool("info")
+        finally:
+            os.chdir(previous)
+        self.assertEqual(0, code, output)
+        self.assertIn("Pwd=***", output)
+        # Unknown passwords reached only through the supported CLI forms must not leak either:
+        # a quoted value with a space used to be cut after the first word.
+        self.assertIn("--password ***", output)
+        self.assertIn("--pwd ***", output)
+        self.assertIn("--password=***", output)
+        for secret in ("SECRET-PWD", "hunter2", "envSecret9",
+                       "FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH"):
+            self.assertNotIn(secret, output)
+
+    def test_mask_credentials_longest_known_secret_first(self):
+        # A shorter known secret is a prefix of a longer one: replacing it first would leave
+        # the tail of the longer password in the output.
+        self.assertEqual("***", web.mask_credentials("abcdef", ["abc", "abcdef"]))
+        self.assertEqual("***", web.mask_credentials("abcdef", {"abcdef", "abc"}))
+        self.assertEqual("x *** y", web.mask_credentials("x abcdef y", ["abc", "abcdef"]))
+
+    def test_info_reports_listen_probe_and_effective_error_log(self):
+        self.assertEqual(0, self.publish()[0])
+        log = self.apache / "logs/error.log"
+        log.write_text(
+            "[Wed] [core:notice] startup notice\n"
+            "[Wed] [core:warn] routine winnt_accept noise\n"
+            "[Wed] [core:error] real error one\n"
+            "[Wed] [core:crit] AH02538 our own restart trace\n"
+            "[Wed] [core:alert] real alert last\n"
+            "[Wed] [core:crit] real crit last\n",
+            encoding="utf-8")
+        self.probe.return_value = True
+        code, output = self.run_tool("info")
+        self.assertEqual(0, code, output)
+        self.assertIn("Порт:   127.0.0.1:8081 (слушается)", output)
+        self.assertIn(f"Журнал: {log}", output)
+        self.assertIn("real error one", output)
+        self.assertIn("real alert last", output)
+        self.assertIn("real crit last", output)
+        self.assertNotIn("routine winnt_accept noise", output)
+        self.assertNotIn("startup notice", output)
+        self.assertNotIn("AH02538", output)
+
+        # A wildcard / all-interfaces Listen shows the URL by localhost, as in web-info.ps1.
+        text = self.conf.read_text(encoding="utf-8")
+        self.conf.write_text(text.replace("Listen 127.0.0.1:8081", "Listen 0.0.0.0:8081"), encoding="utf-8")
+        code, output = self.run_tool("info")
+        self.assertEqual(0, code, output)
+        self.assertIn("Порт:   0.0.0.0:8081", output)
+        self.assertIn("http://localhost:8081/demo", output)
+
+        # Effective ErrorLog is the managed block's last directive; a relative value is
+        # resolved against the Apache root, and a missing file is reported, not guessed.
+        custom = web.effective_error_log(self.layout,
+                                         "# --- 1C: global ---\nErrorLog \"logs/custom.log\"\n"
+                                         "# --- End: global ---\n")
+        self.assertEqual(self.apache / "logs/custom.log", custom)
+        log.unlink()
+        (self.apache / "logs/error_log").unlink(missing_ok=True)
+        code, output = self.run_tool("info")
+        self.assertEqual(0, code, output)
+        self.assertIn("(нет файла)", output)
+
+    def test_relative_infobase_path_falls_back_to_v8_project_root(self):
+        previous = Path.cwd()
+        try:
+            # No .dev.env anywhere up the temp tree: the .v8-project.json directory is the
+            # documented project root fallback (web-manage.md -> Path conventions).
+            (self.base / ".v8-project.json").write_text('{"v8path":"missing-platform"}', encoding="utf-8")
+            child = self.base / "nested"
+            child.mkdir()
+            os.chdir(child)
+            code, output = self.run_tool(
+                "publish", "-WebExtension", str(self.module), "-AppName", "registry",
+                "-InfoBasePath", self.ib.name)
+            self.assertEqual(0, code, output)
+            root = ET.parse(self.apache / "publish/registry/default.vrd").getroot()
+            self.assertIn(f'File="{self.ib}";', root.get("ib"))
+        finally:
+            os.chdir(previous)
 
     def test_pid_reuse_prevents_stop_publish_unpublish(self):
         self.add_publication()
@@ -349,6 +511,28 @@ class WebRegression(unittest.TestCase):
             root = ET.parse(self.apache / "publish/server/default.vrd").getroot()
             self.assertEqual('Srvr="explicit-server";Ref="explicit-db";Usr="cli-user";', root.get("ib"))
             self.assertEqual(2, self.run_tool("publish", "-AppName", "incomplete", "-InfoBaseServer", "server")[0])
+        finally:
+            os.chdir(previous)
+
+    def test_relative_infobase_path_is_anchored_at_dev_env_root(self):
+        previous = Path.cwd()
+        try:
+            os.chdir(self.base)
+            (self.base / ".dev.env").write_text("IB_USER=\n", encoding="utf-8")
+            child = self.base / "nested"
+            child.mkdir()
+            os.chdir(child)
+            code, output = self.run_tool("publish", "-WebExtension", str(self.module), "-AppName", "rel",
+                                         "-InfoBasePath", f' "{self.ib.name}{os.sep}" ')
+            self.assertEqual(0, code, output)
+            root = ET.parse(self.apache / "publish/rel/default.vrd").getroot()
+            self.assertIn(f'File="{self.ib}";', root.get("ib"))
+            before = self.snapshot()
+            for bad in ('C:base', f'{self.ib}"x'):
+                code, output = self.run_tool("publish", "-WebExtension", str(self.module), "-AppName", "bad",
+                                             "-InfoBasePath", bad)
+                self.assertEqual(2, code, output)
+            self.assertEqual(before, self.snapshot())
         finally:
             os.chdir(previous)
 

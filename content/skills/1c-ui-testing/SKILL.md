@@ -1,6 +1,6 @@
 ---
 name: 1c-ui-testing
-description: "UI tests of the 1C thin / thick client through the platform's TestClient / TestManager, scenario in a test extension. Use for interactive checks of forms, commands and controls, or to make a manual test plan repeatable. Web client suites: 1c-ui-regression."
+description: "1C UI tests: thin/thick TestClient runner."
 ---
 
 # 1C UI testing — test manager and test client
@@ -35,14 +35,14 @@ code navigation actually answer.
 
 | Check | Route |
 |---|---|
-| The feature already has TestClient scenarios (`openspec/tests/<capability>/ui/`, or where the project rules keep them) | run them with the runner below by test name, never re-enact them in a browser |
+| The feature already has TestClient scenarios (`openspec/tests/<capability>/ui/`, or where the project rules keep them) | run them with the runner below by test name, never re-enact them through QA MCP or the browser |
 | Behaviour only the thin or thick client shows, or a new repeatable scenario for it | this skill |
 | Interactive check in the thin client with QA MCP (`1c-qa`) connected | `content/skills/1c-qa-testing/SKILL.md` |
 | Interactive check in the web client at `INFOBASE_PUBLISH_URL` | agent `1c-tester`, `content/rules/ui-testing-tools.md` |
 | Saved suite for the web client | `content/skills/1c-ui-regression/SKILL.md` |
 | Server-side fact without a UI | `1c-test-debug` |
 
-`UI_TESTING` governs these runs as it governs every UI check (`content/rules/dev-standards-env.md → UI_TESTING`): `essential` (default) — once the change is on the test infobase, only the scenarios of new or changed behaviour; `auto` — every applicable scenario; `manual` — on an explicit request, and a task given to `openspec-tester` is one; `off` — none. Runs go one at a time and never alongside a QA MCP session on the same port (*Running from an autonomous agent*).
+`UI_TESTING` gates these runs like every UI route (canon: `content/rules/dev-standards-env.md → UI_TESTING`); an explicit request opens `manual`, and a task given to `openspec-tester` is one. `TOOL_QA` is not this skill's switch: `off` blocks QA MCP but not this runner, and `required` binds only when QA MCP is the selected route — a saved TestClient scenario does not select QA MCP by itself. One UI-driving session at a time per infobase and target client/port — QA MCP, this runner and a browser are all drivers, and `allowParallel` does not license two (*Running from an autonomous agent*).
 
 ## Preconditions
 
@@ -424,7 +424,8 @@ turn after it stops:
   run is lost without a protocol. Run the runner in the foreground under `timeout` that fits one
   tool call (for example `timeout 570` with a 600000 ms call timeout), allowing a minute or more for
   manager startup. Never schedule a wake-up instead of waiting.
-- **One run at a time** — the port and the infobase are shared.
+- **One UI-driving session at a time** per infobase and target client/port — QA MCP, this runner
+  and a browser are all drivers, and `allowParallel` does not license two.
 - **After a run without protocol lines, diagnose before re-running** (step 4): event log, then the
   session list. Two identical failures in a row end the attempt with a report, not a third run.
 - **Restarting the infobase server or killing sessions other than through the runner** is left to
@@ -445,4 +446,5 @@ turn after it stops:
    changing anything.
 5. Prove the scenario can fail: one run against a deliberately wrong expectation, `[FAIL]` exactly
    on the affected steps, then revert.
-6. Record the outcome where the task expects it (manual test plan, `tasks.md`, report in `tmp/`).
+6. Record the outcome as evidence for the parent (test plan, `tmp/` or the final report); never edit
+   `tasks.md` — the parent ticks it after the DoD reconciliation.

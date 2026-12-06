@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-# interface-validate v1.1 — Validate 1C CommandInterface.xml structure
+# interface-validate v1.7 — Validate 1C CommandInterface.xml structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with interface-validate.ps1 v1.7 (upstream 4a8f523): check 14 — the format version
+#        is compared with the file's owner (its subsystem descriptor or Configuration.xml,
+#        the nearest dump anchor otherwise) and the dump anchor; the stopped message is
+#        printed after MaxErrors.
 """Validates CommandInterface.xml sections, command references, order, duplicates."""
 import sys, os, argparse, re
 from lxml import etree
@@ -60,6 +64,67 @@ class Reporter:
 
     def text(self):
         return '\r\n'.join(self.lines) + '\r\n'
+
+
+def get_root_version(xml_path):
+    """The format stamp: the version attribute of the file's ROOT element."""
+    if not os.path.isfile(xml_path):
+        return None
+    with open(xml_path, 'rb') as handle:
+        head = handle.read(4096).decode('utf-8', 'replace')
+    match = re.search(r'<[A-Za-z_][\w.:-]*(\s[^>]*)?/?>', head)
+    if not match:
+        return None
+    stamp = re.search(r'(?:^|\s)version="([^"]*)"', match.group(1) or '')
+    return stamp.group(1) if stamp else None
+
+
+def is_external_object_root(xml_path):
+    """An autonomous external processor/report root (ExternalDataProcessor/ExternalReport)."""
+    if not os.path.isfile(xml_path):
+        return False
+    try:
+        document = etree.parse(xml_path, etree.XMLParser(resolve_entities=False, no_network=True))
+    except Exception:  # noqa: BLE001 - an unreadable candidate is simply not an anchor
+        return False
+    for child in document.getroot():
+        if isinstance(child.tag, str):
+            return etree.QName(child).localname in ('ExternalDataProcessor', 'ExternalReport')
+    return False
+
+
+def find_dump_anchor(start_dir):
+    """The nearest dump anchor above *start_dir*: an external object root or Configuration.xml."""
+    directory = start_dir
+    for _ in range(15):
+        if not directory:
+            return None
+        external = directory + '.xml'
+        if is_external_object_root(external):
+            return external
+        configuration = os.path.join(directory, 'Configuration.xml')
+        if os.path.isfile(configuration):
+            return configuration
+        parent = os.path.dirname(directory)
+        if not parent or parent == directory:
+            break
+        directory = parent
+    return None
+
+
+def get_ext_body_owner(body_path):
+    """Owner of an X/Ext/<file>.xml body: X.xml beside the X directory, or Configuration.xml."""
+    ext_dir = os.path.dirname(body_path)
+    if os.path.basename(ext_dir) != 'Ext':
+        return None
+    obj_dir = os.path.dirname(ext_dir)
+    descriptor = obj_dir + '.xml'
+    if os.path.isfile(descriptor):
+        return descriptor
+    configuration = os.path.join(obj_dir, 'Configuration.xml')
+    if os.path.isfile(configuration):
+        return configuration
+    return None
 
 
 def find_duplicates(items):
@@ -136,6 +201,7 @@ def main():
         r.stopped = True
 
     root = None
+    version = ''
     if not r.stopped:
         root = xml_doc.getroot()
         root_local = etree.QName(root.tag).localname
@@ -375,12 +441,36 @@ def main():
                 suffix = ' ...' if len(bad_refs) > 5 else ''
                 r.warn(f'13. Command reference format: {len(bad_refs)} unrecognized: {", ".join(shown)}{suffix}')
 
+    # --- 14. Format version: as the owner and the dump anchor ---
+    # CommandInterface and its owner — a subsystem descriptor or Configuration.xml — load in
+    # one format version only: "Версия формата загружаемого файла … отличается от версии
+    # формата ранее загруженных файлов". A difference with the rest of the dump is loaded by
+    # the platform; it is dump heterogeneity (typical after merging branches dumped by
+    # different platforms).
+    if not r.stopped and version:
+        owner_path = get_ext_body_owner(resolved_path)
+        owner_version = get_root_version(owner_path) if owner_path else None
+        dump_anchor = find_dump_anchor(os.path.dirname(resolved_path))
+        dump_version = get_root_version(dump_anchor) if dump_anchor else None
+        if owner_version and version != owner_version:
+            r.error(f"14. Format version {version} differs from its owner "
+                    f"{os.path.basename(owner_path)} ({owner_version}) — the platform refuses "
+                    f"to load parts of one object in different formats")
+        elif dump_version and version != dump_version:
+            r.warn(f"14. Format version {version} differs from the dump ({dump_version}) — the "
+                   f"platform loads it, but the dump is no longer uniform (typical after "
+                   f"merging branches dumped by different platforms)")
+        elif owner_version or dump_version:
+            r.ok(f'14. Format version: {version}, matches the owner and the dump')
+
     # --- Finalize ---
     checks = r.ok_count + r.errors + r.warnings
     if r.errors == 0 and r.warnings == 0 and not detailed:
         result = f'=== Validation OK: CommandInterface ({context_name}) ({checks} checks) ==='
     else:
         r.out('')
+        if r.stopped and r.errors >= r.max_errors:
+            r.out(f'Stopped after {r.max_errors} errors. Fix and re-run.')
         r.out(f'=== Result: {r.errors} errors, {r.warnings} warnings ({checks} checks) ===')
         result = '\r\n'.join(r.lines) + '\r\n'
 

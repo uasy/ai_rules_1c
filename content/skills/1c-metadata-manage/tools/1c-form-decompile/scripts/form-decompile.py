@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-# form-decompile v0.147 — Decompile 1C managed Form.xml to JSON DSL (draft)
+# form-decompile v0.160 — Decompile 1C managed Form.xml to JSON DSL (draft)
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 # ВНИМАНИЕ: раундтрип не гарантируется. Навык исключён из авто-использования моделью.
 #
-# Зеркало form-decompile.ps1 (канон). Структура 1:1 — те же имена функций, порядок,
-# комментарии. Изменения вносить сначала в .ps1, затем переносить сюда строка-в-строку.
+# Python-порт form-decompile.ps1 (канон, upstream v0.160). Структура 1:1 — те же имена
+# функций, порядок, комментарии. Канонический .ps1 не правим: его изменения приходят от
+# апстрима и переносятся сюда построчно; местные отличия живут только в этом файле и
+# записаны в adaptation.md / NOTICE.md. Вывод — черновик DSL, не lossless-round-trip.
 import argparse
 import os
 import re
@@ -70,6 +72,18 @@ def _attr(node, name, ns_uri=None):
     key = ('{%s}%s' % (ns_uri, name)) if ns_uri else name
     v = node.get(key)
     return v if v is not None else ''
+
+
+# Список с явным ключом набора (FieldValue/RowKey/RowNumber) без основной таблицы: ссылки в строке нет,
+# умный дефолт RowPictureDataPath = <Список>.DefaultPicture компилятор ему не ставит.
+def test_dyn_list_explicit_key(list_name):
+    for a in ROOT.findall('lf:Attributes/lf:Attribute', NS):
+        if _attr(a, 'name') != list_name:
+            continue
+        kt = a.find('lf:Settings/lf:KeyType', NS)
+        v = (_text(kt) or '').strip() if kt is not None else ''
+        return (v != '' and not _ps_ieq(v, 'Auto') and a.find('lf:Settings/lf:MainTable', NS) is None)
+    return False
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1166,14 +1180,25 @@ def add_title_location(obj, node, smart_default):
         obj['titleLocation'] = tl.lower()
 
 
-# Разобрать <Events> элемента → упорядоченная мапа { ИмяСобытия: ИмяОбработчика }.
+# Разобрать <Events> формы или элемента → упорядоченная мапа { ИмяСобытия: ИмяОбработчика }
+# в порядке документа. Имена обработчиков всегда явные. Привязка с видом вызова (расширение) —
+# { handler, callType }; несколько привязок одного события (Before и After) — массив таких объектов.
 def get_events(node, el_name):
     ev = node.find('lf:Events', NS)
     if ev is None:
         return None
     events = OrderedDict()
     for e in ev.findall('lf:Event', NS):
-        events[_attr(e, 'name')] = _text(e)
+        n = _attr(e, 'name')
+        ct = _attr(e, 'callType')
+        if ct:
+            v = OrderedDict([('handler', _text(e)), ('callType', ct)])
+        else:
+            v = _text(e)
+        if n in events:
+            events[n] = (events[n] if isinstance(events[n], list) else [events[n]]) + [v]
+        else:
+            events[n] = v
     if len(events) == 0:
         return None
     return events
@@ -1446,10 +1471,13 @@ def decompile_type(type_node):
             ln = type_node.find('v8:StringQualifiers/v8:Length', NS)
             al = type_node.find('v8:StringQualifiers/v8:AllowedLength', NS)
             fixed = (al is not None and _text(al) == 'Fixed')   # Variable = дефолт; Fixed — явно
-            if ln is not None and int(_text(ln)) > 0:
-                short = ('string(%s,fixed)' % _text(ln)) if fixed else ('string(%s)' % _text(ln))
+            ll = _text(ln) if ln is not None else '0'
+            if fixed and int(ll) > 0:
+                short = 'string(%s,fixed)' % ll   # Fixed при длине 0 платформа не хранит
+            elif int(ll) > 0:
+                short = 'string(%s)' % ll
             else:
-                short = 'string'   # Length=0 → всегда Variable (корпус)
+                short = 'string'   # голая строка у form-compile — неограниченная
         elif re.match(r'^xs:decimal$', raw):
             d = type_node.find('v8:NumberQualifiers/v8:Digits', NS)
             f = type_node.find('v8:NumberQualifiers/v8:FractionDigits', NS)
@@ -1458,6 +1486,8 @@ def decompile_type(type_node):
             ff = _text(f) if f is not None else '0'
             if sgn is not None and _text(sgn) == 'Nonnegative':
                 short = 'decimal(%s,%s,nonneg)' % (dd, ff)
+            elif dd == '10' and ff == '0':
+                short = 'decimal'   # голое число у form-compile — 10,0
             else:
                 short = 'decimal(%s,%s)' % (dd, ff)
         elif re.match(r'^xs:boolean$', raw):
@@ -1665,10 +1695,12 @@ def build_dl_parameter(p_node):
     # title — опускаем, если совпадает с авто-выводом из имени (ru-only)
     title_node = p_node.find('dcssch:title', NS)
     if title_node is not None:
-        t = get_lang_text(title_node)
+        t = get_lang_text_ws(title_node)   # восстановление значимого пробела: заголовком-пробелом гасят подпись
         if t is not None:
             auto = title_from_name(name)
-            if not (isinstance(t, str) and _ps_ieq(t, auto)):
+            # Сравнение байт в байт, как Ordinal у канона: заголовок, отличающийся от авто-вывода
+            # только регистром или нормализацией, компилятор восстановит как есть — не опускаем.
+            if not (isinstance(t, str) and t == auto):
                 o['title'] = t
     vt_node = p_node.find('dcssch:valueType', NS)
     type_val = None
@@ -2084,8 +2116,16 @@ def decompile_element(node):
             repmap = {'None': 'none', 'NormalSeparation': 'normal', 'WeakSeparation': 'weak', 'StrongSeparation': 'strong'}
             obj['representation'] = repmap[rep] if rep in repmap else rep
         st = get_child(node, 'ShowTitle')
-        if st is not None:
-            obj['showTitle'] = (st == 'true')
+        # Зеркало компилятора. Обычная группа без showTitle: с заголовком (title/titleDataPath) — показан, без — скрыт; ключ
+        # пишется, только когда факт расходится с этим умолчанием. Сворачиваемая/всплывающая — факт. значение.
+        if (behavior or '').lower() in ('collapsible', 'popup'):
+            if st is not None:
+                obj['showTitle'] = (st == 'true')
+        elif obj.get('title') or get_child(node, 'TitleDataPath'):
+            if st == 'false':
+                obj['showTitle'] = False
+        elif st != 'false':
+            obj['showTitle'] = True
         cru = get_child(node, 'CurrentRowUse')
         if cru:
             obj['currentRowUse'] = cru
@@ -2498,7 +2538,13 @@ def decompile_element(node):
                 obj['updateOnDataChange'] = uodc
             if get_child(node, 'AllowGettingCurrentRowURL') == 'false':
                 obj['allowGettingCurrentRowURL'] = False
-            if rpdp is None:
+            # RowPictureDataPath: инверсия умного дефолта <Список>.DefaultPicture. У списка с явным ключом
+            # без основной таблицы умолчание — отсутствие (компилятор его не ставит): ""-маркер не нужен,
+            # а любое значение — явное.
+            if test_dyn_list_explicit_key(_ps_str(obj.get('path'))):
+                if rpdp is not None:
+                    obj['rowPictureDataPath'] = rpdp
+            elif rpdp is None:
                 obj['rowPictureDataPath'] = ''
             elif rpdp != ('%s.DefaultPicture' % _ps_str(obj.get('path'))):
                 obj['rowPictureDataPath'] = rpdp
@@ -3222,15 +3268,10 @@ def main():
         if len(exc_form) > 0:
             dsl['excludedCommands'] = exc_form
 
-    # events (form-level) → {Event: handler} напрямую
+    # events (form-level) → {Event: handler}, как у элементов (при расширении — с callType)
     ev_form = get_events(root, None)
     if ev_form:
-        ev_map = OrderedDict()
-        ev_node = root.find('lf:Events', NS)
-        for e in ev_node.findall('lf:Event', NS):
-            ev_map[_attr(e, 'name')] = _text(e)
-        if len(ev_map) > 0:
-            dsl['events'] = ev_map
+        dsl['events'] = ev_form
 
     # elements (+ форменный AutoCommandBar как autoCmdBar-элемент)
     elem_list = []
@@ -3311,7 +3352,9 @@ def main():
             if t_node is not None:
                 t = get_lang_text_ws(t_node)
                 if t is not None:
-                    if is_main or not isinstance(t, str) or not _ps_ieq(t, title_from_name(ao['name'])):
+                    # Ordinal, не регистронезависимое сравнение: заголовок опускаем только при ТОЧНОМ,
+                    # побайтовом совпадении с авто-выводом — компилятор восстановит его как есть.
+                    if is_main or not isinstance(t, str) or t != title_from_name(ao['name']):
                         ao['title'] = t
             elif not is_main:
                 ao['title'] = ''

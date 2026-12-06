@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# mxl-validate v1.1 — Validate 1C spreadsheet document Template.xml
+# mxl-validate v1.12 — Validate 1C spreadsheet document Template.xml
+# Local: a path to the template descriptor Templates/<Name>.xml is redirected to its Ext/Template.xml (B2).
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 """Validates spreadsheet Template.xml: height, palette refs, column/row indices, areas, merges."""
 import sys, os, argparse
@@ -25,6 +26,15 @@ class Reporter:
         self.max_errors = max_errors
         self.detailed = detailed
         self.lines = []
+        self.header_shown = False
+        self.template_name = ""
+
+    def header(self):
+        if self.header_shown:
+            return
+        self.header_shown = True
+        self.lines.append(f'=== Validation: Template.{self.template_name} ===')
+        self.lines.append('')
 
     def ok(self, msg):
         self.ok_count += 1
@@ -32,12 +42,14 @@ class Reporter:
             self.lines.append(f'[OK]    {msg}')
 
     def error(self, msg):
+        self.header()
         self.errors += 1
         self.lines.append(f'[ERROR] {msg}')
         if self.errors >= self.max_errors:
             self.stopped = True
 
     def warn(self, msg):
+        self.header()
         self.warnings += 1
         self.lines.append(f'[WARN]  {msg}')
 
@@ -91,8 +103,10 @@ def main():
             c = os.path.join(os.path.dirname(template_path), 'Ext', fn)
             if os.path.exists(c):
                 template_path = c
-    # B2: Descriptor (Templates/Макет.xml → Templates/Макет/Ext/Template.xml)
-    if not os.path.exists(template_path) and template_path.endswith('.xml'):
+    # B2: Descriptor (Templates/Макет.xml → Templates/Макет/Ext/Template.xml).
+    # The descriptor is an existing file, so this branch cannot require "path missing":
+    # otherwise the descriptor itself was validated and "Validation OK" printed.
+    if template_path.endswith('.xml') and os.path.basename(template_path) != 'Template.xml':
         stem = os.path.splitext(os.path.basename(template_path))[0]
         parent = os.path.dirname(template_path)
         c = os.path.join(parent, stem, 'Ext', 'Template.xml')
@@ -104,19 +118,68 @@ def main():
         sys.exit(1)
 
     resolved_path = os.path.abspath(template_path)
+    # Derive template name from path: .../Templates/<Name>/Ext/Template.xml
+    template_display_name = os.path.basename(os.path.dirname(os.path.dirname(resolved_path)))
+
+    def format_xml_parse_error(path, exc):
+        error = getattr(exc, "error_log", None)
+        entry = error.last_error if error is not None and len(error) else None
+        if entry is None:
+            inner = exc
+            while getattr(inner, "__cause__", None) is not None:
+                inner = inner.__cause__
+            return [f"[ERROR] Cannot read XML: {inner}"]
+        line_no = entry.line or 1
+        position = entry.column or 1
+        message = (entry.message or "").strip()
+        out = [f"[ERROR] Not well-formed XML (line {line_no}, position {position}):",
+               f"        {message}"]
+        try:
+            with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
+                file_lines = handle.read().split("\n")
+        except OSError:
+            return out
+        if line_no > len(file_lines):
+            return out
+        raw = file_lines[line_no - 1].rstrip("\r").replace("\t", " ")
+        text = raw.lstrip(" ")
+        if text == "":
+            return out
+        col = max(0, position - 1 - (len(raw) - len(text)))
+        prefix = ""; suffix = ""
+        if len(text) > 120:
+            start = max(0, min(col - 60, len(text) - 120))
+            if start > 0:
+                prefix = "..."
+            if start + 120 < len(text):
+                suffix = "..."
+            text = text[start:start + 120]
+            col -= start
+        col = min(col, len(text))
+        gutter = f"        {line_no} | "
+        out.append(gutter + prefix + text + suffix)
+        out.append(" " * (len(gutter) + len(prefix) + col) + "^")
+        return out
 
     # --- Load XML ---
     xml_parser = etree.XMLParser(remove_blank_text=False)
-    xml_doc = etree.parse(resolved_path, xml_parser)
+    try:
+        xml_doc = etree.parse(resolved_path, xml_parser)
+    except (etree.XMLSyntaxError, OSError) as exc:
+        if detailed:
+            print(f'=== Validation: Template.{template_display_name} ===')
+            print('')
+        for line in format_xml_parse_error(resolved_path, exc):
+            print(line)
+        print('')
+        print('=== Result: 1 errors, 0 warnings (other checks skipped) ===')
+        sys.exit(1)
     root = xml_doc.getroot()
 
     r = Reporter(max_errors, detailed)
-
-    # Derive template name from path: .../Templates/<Name>/Ext/Template.xml
-    # Go up 2 levels from Template.xml -> Ext -> <Name>
-    template_display_name = os.path.basename(os.path.dirname(os.path.dirname(resolved_path)))
-    r.lines.append(f'=== Validation: Template.{template_display_name} ===')
-    r.lines.append('')
+    r.template_name = template_display_name
+    if detailed:
+        r.header()
 
     # --- Collect palettes ---
     line_nodes = root.findall(f'{{{NS_D}}}line')
@@ -276,6 +339,12 @@ def main():
                         max_cell_format_ref = val
                     if val > format_count:
                         r.error(f'Row {row_index}: cell format index {val} > format palette size ({format_count})')
+                # A note is the fourth format owner; its reference can be broken too
+                note_node = cell.find(f'{{{NS_D}}}note')
+                if note_node is not None:
+                    note_fmt = note_node.find(f'{{{NS_D}}}formatIndex')
+                    if note_fmt is not None and note_fmt.text and int(note_fmt.text) > format_count:
+                        r.error(f'Row {row_index}: note format index {note_fmt.text} > format palette size ({format_count})')
 
         row_index += 1
 
@@ -370,6 +439,116 @@ def main():
                 draw_id_node = drawing.find(f'{{{NS_D}}}id')
                 draw_id = draw_id_node.text if draw_id_node is not None else '?'
                 r.error(f'Drawing id={draw_id}: pictureIndex={pic_idx} > picture count ({picture_count})')
+
+        # Drawing appearance is a format palette record too; a dangling reference breaks the layout load
+        fmt_idx_node = drawing.find(f'{{{NS_D}}}formatIndex')
+        if fmt_idx_node is not None and fmt_idx_node.text:
+            fmt_idx = int(fmt_idx_node.text)
+            if fmt_idx > format_count:
+                draw_id_node = drawing.find(f'{{{NS_D}}}id')
+                draw_id = draw_id_node.text if draw_id_node is not None else '?'
+                r.error(f'Drawing id={draw_id}: formatIndex={fmt_idx} > format palette size ({format_count})')
+
+    # --- Check 13: value cells (input fields) ---
+    # containsValue/valueType/controlType are cell-only format properties: only <f> may
+    # reference such a palette record, never a row, a column or defaultFormatIndex.
+    value_format_idx = set()
+    control_guids = ('381ed624-9217-4e63-85db-c4c3cb87daae', '35af3d93-d7c7-4a2e-a8eb-bac87a1a3f26')
+    for index, fmt in enumerate(format_nodes, 1):
+        contains = fmt.find(f'{{{NS_D}}}containsValue')
+        value_type = fmt.find(f'{{{NS_D}}}valueType')
+        if contains is None and value_type is None:
+            continue
+        value_format_idx.add(index)
+        if contains is None or (contains.text or '').strip() != 'true':
+            r.error(f'Format {index}: <valueType> without <containsValue>true</containsValue>')
+        elif value_type is None:
+            r.error(f'Format {index}: <containsValue> without <valueType>')
+        if value_type is not None:
+            for child in value_type:
+                if not isinstance(child.tag, str):
+                    continue
+                tag = etree.QName(child).localname
+                if tag not in ('Type', 'TypeSet') and not tag.endswith('Qualifiers'):
+                    r.error(f'Format {index}: unexpected <{tag}> inside <valueType>')
+        control = fmt.find(f'{{{NS_D}}}controlType')
+        if control is not None:
+            control_text = (control.text or '').strip()
+            if control_text.lower() not in control_guids:
+                r.warn(f'Format {index}: unknown controlType {control_text}')
+            elif control_text.lower() == control_guids[1] and value_type is not None:
+                kinds = [etree.QName(child).localname and (child.text or '').strip()
+                         for child in value_type if isinstance(child.tag, str) and etree.QName(child).localname == 'Type']
+                if not (len(kinds) == 1 and kinds[0] in ('xs:boolean', 'xs:decimal')):
+                    r.warn(f'Format {index}: checkbox control on a type other than Boolean or Number')
+
+    for ri in root.findall(f'{{{NS_D}}}rowsItem'):
+        if r.stopped:
+            break
+        row = ri.find(f'{{{NS_D}}}row')
+        if row is None:
+            continue
+        idx_node = ri.find(f'{{{NS_D}}}index')
+        row_name = idx_node.text if idx_node is not None else '?'
+        row_fmt = row.find(f'{{{NS_D}}}formatIndex')
+        if row_fmt is not None and row_fmt.text and int(row_fmt.text) in value_format_idx:
+            r.warn(f'Row {row_name}: formatIndex points to a value format (cell-only property)')
+        for c_group in row.findall(f'{{{NS_D}}}c'):
+            cell = c_group.find(f'{{{NS_D}}}c')
+            if cell is None:
+                continue
+            f_node = cell.find(f'{{{NS_D}}}f')
+            if f_node is None or not f_node.text or int(f_node.text) not in value_format_idx:
+                if cell.find(f'{{{NS_D}}}v') is not None:
+                    r.error(f'Row {row_name}: cell carries value but its format has no containsValue')
+                if cell.find(f'{{{NS_D}}}control') is not None:
+                    r.error(f'Row {row_name}: cell carries control settings but its format has no containsValue')
+                continue
+            if cell.find(f'{{{NS_D}}}tl') is not None:
+                r.error(f'Row {row_name}: cell contains a value and text at the same time')
+    for cols in root.findall(f'{{{NS_D}}}columns'):
+        for ci in cols.findall(f'{{{NS_D}}}columnsItem'):
+            col = ci.find(f'{{{NS_D}}}column')
+            if col is None:
+                continue
+            fmt_node = col.find(f'{{{NS_D}}}formatIndex')
+            if fmt_node is not None and fmt_node.text and int(fmt_node.text) in value_format_idx:
+                col_idx_node = ci.find(f'{{{NS_D}}}index')
+                col_idx_text = col_idx_node.text if col_idx_node is not None else '?'
+                r.warn(f'Column {col_idx_text}: formatIndex points to a value format (cell-only property)')
+    default_fmt = root.find(f'{{{NS_D}}}defaultFormatIndex')
+    if default_fmt is not None and default_fmt.text and int(default_fmt.text) in value_format_idx:
+        r.warn('defaultFormatIndex points to a value format (cell-only property)')
+    if value_format_idx:
+        r.ok(f'Value cells: {len(value_format_idx)} value formats')
+
+    # --- Check 14: row/column groups ---
+    # Group ranges are either nested or disjoint; partial overlap is a defect.
+    for tag in ('vg', 'hg'):
+        ranges = []
+        for group in root.findall(f'{{{NS_D}}}{tag}'):
+            begin_node = group.find(f'{{{NS_D}}}b')
+            if begin_node is None or not begin_node.text:
+                r.error(f'Group <{tag}>: <b> is missing')
+                continue
+            begin = int(begin_node.text)
+            end_node = group.find(f'{{{NS_D}}}e')
+            end = int(end_node.text) if end_node is not None and end_node.text else begin
+            if end < begin:
+                r.error(f'Group <{tag}> {begin}..{end}: range is reversed')
+            if tag == 'vg' and doc_height > 0 and begin >= doc_height:
+                r.warn(f'Group <vg> starts at row {begin}, beyond document height ({doc_height})')
+            ranges.append((begin, end))
+        for i in range(len(ranges)):
+            for j in range(i + 1, len(ranges)):
+                a = ranges[i]; c = ranges[j]
+                if a[1] < c[0] or c[1] < a[0]:
+                    continue
+                if (a[0] <= c[0] and c[1] <= a[1]) or (c[0] <= a[0] and a[1] <= c[1]):
+                    continue
+                r.error(f'Groups <{tag}> {a[0]}..{a[1]} and {c[0]}..{c[1]} overlap partially')
+        if ranges:
+            r.ok(f'Groups <{tag}>: {len(ranges)}')
 
     # --- Finalize ---
     checks = r.ok_count + r.errors + r.warnings

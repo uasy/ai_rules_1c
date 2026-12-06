@@ -23,12 +23,15 @@
 #      strict per-row structural diff — it only proves an object was not even
 #      mentioned, not that its every mechanism was individually addressed
 #      inside the mentioning text (see docs/registry-builder.md -> Known gaps).
-#   3. Closure (-CloseAgainst <saved cfe-diff -Mode A output>) — the set
+#   3. Closure (-CloseAgainst <saved cfe-diff full-inventory report>) — the set
 #      difference between the objects cfe-diff shows with own content and the
 #      objects the registry mentions, both ways, with a reason per name. An
 #      object whose only module is empty or commented out yields no row and no
 #      unclassified file, so without this the registry ends on
 #      "0 unclassified file(s)" while objects are silently missing from it.
+#      Only a full inventory is accepted: a paginated body, folded borrowed
+#      objects, omitted details or a -Name run narrower than the extension all
+#      hold part of the extension, and the refusal names the exact call needed.
 #      The own-content predicate of SKILL.md step 2 lives here, in
 #      cfe_object_content(), and nowhere else.
 #   4. Grouping (-GroupByModule) — objects whose interceptors sit in two or
@@ -350,7 +353,7 @@ def extension_rows(obj_label, obj_el, obj_dir):
             mech = "template content replaced (Ext/Template.xml differs from the base)"
         elif prop == "Form":
             mech = ("form marked extended (its module, its layout or both) — own and "
-                    "changed layout elements: cfe-diff -Mode A, which diffs Ext/Form.xml "
+                    "changed layout elements: cfe-diff, which diffs Ext/Form.xml "
                     "against its <BaseForm>")
         else:
             mech = f"extended property: {prop}"
@@ -403,7 +406,7 @@ def child_rows(obj_label, obj_el, obj_dir):
             elif "Form" in get_extended_properties(parse_object_element(ch["File"])):
                 rows.append({"Object": obj_label, "Mechanism": (
                     f"borrowed form {name} marked extended (its module, its layout or both) — "
-                    f"own and changed layout elements: cfe-diff -Mode A, which diffs its "
+                    f"own and changed layout elements: cfe-diff, which diffs its "
                     f"Form.xml against <BaseForm>"), "Block": ""})
             continue
         if not ch["Own"]:
@@ -792,51 +795,192 @@ def print_group_by_module(rows):
     print(f"=== group-by-module: {len(groups)} object(s) with interceptors in 2+ modules ===")
 
 
-RE_CFE_OBJECT = re.compile(r"^  \[(BORROWED|OWN|CONFIGURATION)\]\s+(\S+)")
-RE_CFE_BORROWED_ONLY = re.compile(r"^ChildObjects: \d+ borrowed items$")
+RE_CFE_OVERVIEW = re.compile(r"^=== cfe-diff overview: ")
+RE_CFE_OBJECT = re.compile(r"^\[(BORROWED|OWN|CONFIGURATION)\]\s+(.+?)(?:\s+—\s+.*)?$")
+RE_CFE_SECTION = re.compile(r"^    (\S.*?):(?:\s+.*)?$")
+RE_CFE_ITEM = re.compile(r"^ {6,}(\S.*)$")
+RE_CFE_FOLDED = re.compile(r"^Borrowed without changes: (?:\S+ \d+)(?:, \S+ \d+)*$")
+RE_CFE_UNCHANGED_HEADER = "Borrowed without changes:"
+RE_CFE_TOO_NARROW = re.compile(r"^\[INFO\] -Name: report narrowed to (\d+)/(\d+) object")
 RE_CFE_PREDEFINED_ADOPTED_ONLY = re.compile(r"^Extended: Predefined\b.*no own items")
-RE_CFE_MODULE_NO_INTERCEPTORS = re.compile(r"^(\S+\.bsl) \(no interceptors\)$")
+RE_CFE_NO_INTERCEPTORS = "(no interceptors)"
 
 
-def parse_cfe_diff_mode_a(text):
-    """{object: {"Kind": BORROWED|OWN|CONFIGURATION, "Lines": [detail lines]}} from a
-    saved `cfe-diff -Mode A` output. Refuses a truncated file: a run cut by `| head`
-    looks complete, and closing against it would silently close against part of
-    the extension."""
-    lines = text.splitlines()
-    if not any(l.startswith("=== Unclassified files:") for l in lines):
-        raise ValueError("no final '=== Unclassified files: N ===' line — the cfe-diff output "
-                         "is truncated or is not a -Mode A run; redirect the whole run to a "
-                         "file and pass that file")
-    objects, cur = {}, None
+def full_inventory_hint(ext_path, details=False, ids=None):
+    """The explicit full-inventory call the refusal message asks for."""
+    if details:
+        names = ",".join(ids) if ids else "<every Type.Name the report lists>"
+        return (f'cfe-diff -ExtensionPath "{ext_path}" -Limit 1000000 '
+                f'-Name "{names}" > cfe-diff-full.txt')
+    return (f'cfe-diff -ExtensionPath "{ext_path}" -Limit 1000000 -Expand * '
+            f'> cfe-diff-full.txt')
+
+
+def listed_object_ids(lines):
+    """Object ids a saved overview lists: the BORROWED/OWN rows plus the names
+    under an expanded `Borrowed without changes:`. Used to spell out the
+    -Name call of a detail-omitted report."""
+    ids, in_unchanged = [], False
     for line in lines:
+        if line == RE_CFE_UNCHANGED_HEADER:
+            in_unchanged = True
+            continue
+        if in_unchanged:
+            m = re.match(r"^    (\S+):\s*(.+)$", line)
+            if m:
+                for name in m.group(2).split(","):
+                    name = name.strip()
+                    if name:
+                        ids.append(f"{m.group(1)}.{name}")
+                continue
+            in_unchanged = False
+        m = RE_CFE_OBJECT.match(line)
+        if m and m.group(1) != "CONFIGURATION":
+            ids.append(m.group(2))
+    unique = []
+    for i in ids:
+        if i not in unique:
+            unique.append(i)
+    return unique
+
+
+def parse_cfe_diff_mode_a(text, ext_path="<ext>"):
+    """{object: {"Kind": BORROWED|OWN|CONFIGURATION, "Lines": [detail lines],
+    "Details": [{"Section", "Text"}]}} from a saved `cfe-diff` overview report.
+
+    Only a complete run is accepted: a paginated body, a report whose details
+    the detail budget omitted, a `-Name` run narrower than the extension, and a
+    report with borrowed objects folded into counts all look complete but hold
+    only part of the extension, and closing against one would silently close
+    against that part. Each refusal names the explicit full-inventory call."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    lines = text.splitlines()
+    overview = [l for l in lines if RE_CFE_OVERVIEW.match(l)]
+    if not overview:
+        raise ValueError(
+            "not a cfe-diff v2.2 overview report (no '=== cfe-diff overview:' "
+            "line); re-run the tool and pass the whole saved run: "
+            + full_inventory_hint(ext_path))
+    if len(overview) > 1:
+        raise ValueError(
+            f"the report holds {len(overview)} extensions, but the closure counts "
+            "one extension's objects; pass a single-extension full inventory: "
+            + full_inventory_hint(ext_path))
+    unresolved = [l for l in lines if l.startswith("[?]")]
+    if unresolved:
+        raise ValueError(
+            "the report has unresolved objects (" + unresolved[0].strip()
+            + "), so it cannot be a complete inventory — fix the type mapping or "
+            "the extension tree and re-run: " + full_inventory_hint(ext_path))
+    if any(l.startswith("[TRUNCATED]") for l in lines) or any(
+            l.startswith("[INFO] Offset") for l in lines):
+        raise ValueError(
+            "the report is paginated ([TRUNCATED] / offset), so it holds only part "
+            "of the extension; save the whole run: " + full_inventory_hint(ext_path))
+    if any(RE_CFE_FOLDED.match(l) for l in lines):
+        raise ValueError(
+            "borrowed objects without changes are folded into counts, so the "
+            "object set is incomplete; list them: " + full_inventory_hint(ext_path))
+    if any(l.startswith("Details omitted") for l in lines):
+        raise ValueError(
+            "the detail budget omitted per-object details, so the own-content "
+            "predicate cannot be applied; request them for every object: "
+            + full_inventory_hint(ext_path, details=True,
+                                  ids=listed_object_ids(lines)))
+    for line in lines:
+        m = RE_CFE_TOO_NARROW.match(line)
+        if m and m.group(1) != m.group(2):
+            raise ValueError(
+                f"a -Name run shows {m.group(1)} of {m.group(2)} objects, so it is "
+                "narrower than the extension; request every object: "
+                + full_inventory_hint(ext_path, details=True))
+    if not any(l.startswith("=== Unclassified files:") for l in lines):
+        raise ValueError(
+            "no final '=== Unclassified files: N ===' line — the cfe-diff output is "
+            "truncated or is not a v2.2 overview run; redirect the whole run to a "
+            "file and pass that file")
+
+    objects, cur, section = {}, None, None
+    in_unchanged = False
+    for line in lines:
+        if in_unchanged:
+            if line.startswith("    ") and not line.startswith("      "):
+                m = re.match(r"^    (\S+):\s*(.+)$", line)
+                if m:
+                    for name in m.group(2).split(","):
+                        name = name.strip()
+                        if name:
+                            objects.setdefault(f"{m.group(1)}.{name}",
+                                               {"Kind": "BORROWED", "Lines": [],
+                                                "Details": []})
+                continue
+            in_unchanged = False
+        if line == RE_CFE_UNCHANGED_HEADER:
+            in_unchanged = True
+            cur, section = None, None
+            continue
         m = RE_CFE_OBJECT.match(line)
         if m:
             cur = "Configuration" if m.group(1) == "CONFIGURATION" else m.group(2)
-            objects[cur] = {"Kind": m.group(1), "Lines": []}
+            objects[cur] = {"Kind": m.group(1), "Lines": [], "Details": []}
+            section = None
             continue
         if line.startswith("==="):
-            cur = None
-        elif cur and line.startswith("     ") and line.strip():
-            objects[cur]["Lines"].append(line.strip())
+            cur, section = None, None
+            continue
+        if cur is None:
+            continue
+        sm = RE_CFE_SECTION.match(line)
+        if sm and not line.startswith("      "):
+            section = sm.group(1)
+            continue
+        im = RE_CFE_ITEM.match(line)
+        if im:
+            item = im.group(1).strip()
+            if item:
+                objects[cur]["Lines"].append(item)
+                objects[cur]["Details"].append({"Section": section or "", "Text": item})
+
+    # A full inventory of a tree with root Ext/*.bsl modules must carry the
+    # [CONFIGURATION] block; its absence means the report lost the root
+    # inventory (or belongs to another tree).
+    root_has_bsl = False
+    if os.path.isdir(ext_path):
+        root_ext = os.path.join(ext_path, "Ext")
+        for _dirpath, _dirs, filenames in os.walk(root_ext):
+            if any(fn.lower().endswith(".bsl") for fn in filenames):
+                root_has_bsl = True
+                break
+        if root_has_bsl and "Configuration" not in objects:
+            raise ValueError(
+                f"the report has no [CONFIGURATION] root modules block although "
+                f"{root_ext} holds .bsl modules; request the root inventory too: "
+                + full_inventory_hint(ext_path, details=True,
+                                      ids=listed_object_ids(lines)))
+        if not root_has_bsl and "Configuration" in objects:
+            raise ValueError(
+                f"the report has a [CONFIGURATION] root modules block but "
+                f"{root_ext} holds no .bsl modules — it is not a report of this "
+                "extension; regenerate it: " + full_inventory_hint(ext_path))
     return objects
 
 
 def cfe_object_content(obj):
     """The own-content predicate of SKILL.md step 2, applied to one object's
-    cfe-diff lines. Returns (has_content, kind) where kind is "own",
+    cfe-diff details. Returns (has_content, kind) where kind is "own",
     "predefined-adopted-only", "borrowed-only" or "content".
 
-      own object                                         -> content
-      only "ChildObjects: N borrowed items"              -> no content
-      "Extended: Predefined ... no own items" (+ above)  -> no content
+      own object / the configuration's root modules    -> content
+      no detail line (an unchanged borrowed object)    -> no content
+      only "Extended: Predefined ... no own items"     -> no content
       any other line (own children, extended property
-      with detail, an interceptor, a module without
-      interceptors, a changed form ...)                  -> content
+      with detail, an interceptor, a module that
+      declares nothing, a changed form ...)            -> content
     """
     if obj["Kind"] in ("OWN", "CONFIGURATION"):
         return True, "own"
-    rest = [l for l in obj["Lines"] if not RE_CFE_BORROWED_ONLY.match(l)]
+    rest = [l for l in obj["Lines"] if l]
     if rest and all(RE_CFE_PREDEFINED_ADOPTED_ONLY.match(l) for l in rest):
         return False, "predefined-adopted-only"
     if not rest:
@@ -859,20 +1003,24 @@ def module_state(path):
 def unaccounted_reason(ext_path, obj):
     """A reason per object cfe-diff shows with content and the registry lacks."""
     reasons = []
-    for line in obj["Lines"]:
-        m = RE_CFE_MODULE_NO_INTERCEPTORS.match(line)
-        if m:
-            state = module_state(os.path.join(ext_path, m.group(1)))
-            reasons.append(f"{state}: {m.group(1)}" if state else
+    for detail in obj["Details"]:
+        text, section = detail["Text"], detail["Section"]
+        if text == RE_CFE_NO_INTERCEPTORS and section:
+            state = module_state(os.path.join(ext_path, section))
+            reasons.append(f"{state}: {section}" if state else
                            f"module declares code the registry did not row — read it: "
-                           f"{m.group(1)}")
-        elif not RE_CFE_BORROWED_ONLY.match(line):
-            reasons.append(f"cfe-diff line with no registry row — a gap in this tool: {line}")
+                           f"{section}")
+        elif RE_CFE_PREDEFINED_ADOPTED_ONLY.match(text):
+            continue
+        else:
+            loc = f"{section}: " if section else ""
+            reasons.append(f"cfe-diff line with no registry row — a gap in this tool: "
+                           f"{loc}{text}")
     return "; ".join(reasons) or "no detail line in the cfe-diff output — read the object"
 
 
 def print_closure(ext_path, rows, cfe_text, cfe_name):
-    objects = parse_cfe_diff_mode_a(cfe_text)
+    objects = parse_cfe_diff_mode_a(cfe_text, ext_path)
     with_content = {n for n, o in objects.items() if cfe_object_content(o)[0]}
     registry = []
     for r in rows:
@@ -938,9 +1086,11 @@ def main():
     )
     parser.add_argument(
         "-CloseAgainst", default=None,
-        help="Path to a saved, complete `cfe-diff -Mode A` output of the same extension; "
-             "prints the set difference with the registry both ways, a reason per name, "
-             "and the zero-content list for reference-finder (whole-extension runs only)",
+        help="Path to a saved full-inventory `cfe-diff` overview run of the same "
+             "extension (not paginated, -Expand * for the unchanged objects, details "
+             "present, -Name not narrower than the extension); prints the set difference "
+             "with the registry both ways, a reason per name, and the zero-content list "
+             "for reference-finder (whole-extension runs only)",
     )
     parser.add_argument(
         "-GroupByModule", action="store_true",

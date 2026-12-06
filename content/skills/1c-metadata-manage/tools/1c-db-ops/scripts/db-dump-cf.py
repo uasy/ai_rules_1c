@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# db-dump-cf v1.12 — Dump 1C configuration to CF file
+# db-dump-cf v1.26 — Dump 1C configuration to CF file
+# Synced with db-dump-cf.ps1 v1.26 (upstream 4a8f523): a relative -OutputFile resolves from
+# the working directory, a relative -InfoBasePath from the project root and only absolute paths
+# reach the platform, the matching .v8-project.json record supplies the platform version, batch
+# commands are refused in the extra arguments.
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 
 import argparse
@@ -54,12 +58,120 @@ def _version_key(p):
     return [int(x) for x in re.findall(r"\d+", _version_dir(p))]
 
 
-def resolve_v8path(v8path):
+# --- Upstream 4a8f523 contracts ---------------------------------------------
+# platform_args.py is shared with tools outside this port, so the helpers below
+# are repeated in the paired db-* scripts — same as the .ps1 copies upstream.
+
+_PROJECT_MARKERS = (".dev.env", ".v8-project.json")
+V8_BATCH_KEYS = [
+    "/CheckConfig", "/CheckModules", "/CheckCanApplyConfigurationExtensions",
+    "/DumpDBCfgList", "/DeleteCfg", "/UpdateCfg", "/CompareCfg", "/MergeCfg",
+    "/ManageCfgSupport", "/RollbackCfg", "/ConvertFiles",
+]
+
+
+def find_project_root(start=None):
+    """Nearest directory with .dev.env or .v8-project.json walking up; the start directory
+    (normally the working directory) when neither exists — upstream canon."""
+    origin = os.path.abspath(start or os.getcwd())
+    d = origin
+    while True:
+        if any(os.path.isfile(os.path.join(d, m)) for m in _PROJECT_MARKERS):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return origin
+        d = parent
+
+
+def _same_path(a, b):
+    try:
+        na = os.path.normcase(os.path.normpath(os.path.abspath(a))).rstrip("\\/")
+        nb = os.path.normcase(os.path.normpath(os.path.abspath(b))).rstrip("\\/")
+    except Exception:
+        return False
+    return na == nb
+
+
+def find_project_db(info_base_path="", server="", ref=""):
+    """The .v8-project.json databases[] record matching this connection, or None."""
+    d = os.getcwd()
+    while True:
+        pf = os.path.join(d, ".v8-project.json")
+        if os.path.isfile(pf):
+            try:
+                with open(pf, encoding="utf-8-sig") as f:
+                    proj = json.load(f)
+            except Exception:
+                return None
+            for rec in proj.get("databases") or []:
+                if info_base_path and rec.get("path"):
+                    if _same_path(os.path.join(d, str(rec["path"])), info_base_path):
+                        return rec
+                if server and ref and rec.get("server") and rec.get("ref"):
+                    if (str(rec["server"]).lower() == server.lower()
+                            and str(rec["ref"]).lower() == ref.lower()):
+                        return rec
+            return None
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def _is_absolute(p):
+    return bool(os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p) or p.startswith("\\\\"))
+
+
+def resolve_infobase_path(path):
+    """A relative -InfoBasePath is relative to the project root; the platform always gets
+    an absolute path (ibcmd would resolve a relative --db-path from its --data directory)."""
+    if not path:
+        return path
+    if not _is_absolute(path):
+        path = os.path.join(find_project_root(), path)
+    path = os.path.abspath(path)
+    if len(path) > 3:
+        path = path.rstrip("\\/")
+    return path
+
+
+def resolve_work_path(path):
+    """A relative file/directory argument is relative to the working directory (upstream);
+    only an absolute path reaches the platform."""
+    if not path:
+        return path
+    if not _is_absolute(path):
+        path = os.path.abspath(os.path.join(os.getcwd(), path))
+    if len(path) > 3:
+        path = path.rstrip("\\/")
+    return os.path.abspath(path)
+
+
+def reject_batch_commands(extra_args, engine):
+    """A Designer command line runs only its LAST batch command: one smuggled through the
+    additional arguments would replace the skill's own operation while /DumpResult says 0."""
+    if engine == "ibcmd":
+        return
+    for tok in extra_args:
+        for key in V8_BATCH_KEYS:
+            if platform_args.key_matches(tok, key):
+                print("Error: %s is a batch command; passed via -AdditionalV8Arguments it "
+                      "would replace the skill's own operation (a command line runs only its "
+                      "last batch command)" % key, file=sys.stderr)
+                sys.exit(1)
+
+
+def resolve_v8path(v8path, db_record=None):
     """Resolve path to a 1C executable (1cv8; ibcmd only when given explicitly)."""
     if not v8path:
         # 1c-rules: .dev.env is the single source of truth and wins over
-        # .v8-project.json, which stays supported as the legacy fallback.
-        v8path = dev_env.get_value('PLATFORM_PATH') or _find_project_v8path()
+        # .v8-project.json (the matching database record's v8path, then the root).
+        v8path = dev_env.get_value('PLATFORM_PATH')
+        if not v8path and db_record:
+            v8path = db_record.get('v8path') or ""
+        if not v8path:
+            v8path = _find_project_v8path()
     if not v8path:
         if os.name == "nt":
             candidates = (
@@ -133,10 +245,14 @@ def main():
                              "(comma-separated or repeated). Use -Flag=value to pass them.")
     args = parser.parse_args()
 
-    v8path = resolve_v8path(args.V8Path)
+    args.InfoBasePath = resolve_infobase_path(args.InfoBasePath)
+    args.OutputFile = resolve_work_path(args.OutputFile)
+    db_record = find_project_db(args.InfoBasePath, args.InfoBaseServer, args.InfoBaseRef)
+    v8path = resolve_v8path(args.V8Path, db_record)
     engine = "ibcmd" if os.path.basename(v8path).lower().startswith("ibcmd") else "1cv8"
     extra_args = platform_args.resolve_extra_args(
         engine, args.AdditionalV8Arguments, args.AdditionalIbcmdArguments)
+    reject_batch_commands(extra_args, engine)
 
     # --- Validate connection ---
     if engine == "ibcmd":

@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Offline installer regressions for ZCode, MiMo Code, Kimi, Cline and Command Code.
+    Offline installer regressions for DSH, Claude Code, ZCode, MiMo Code, Kimi, Cline, Command Code and Codex.
 .DESCRIPTION
     Runs the real installer and adapters against a small source fixture. Checks
     discovery, permissions, MCP shape, update ownership and scoped removal.
@@ -64,6 +64,76 @@ try {
     }
     $catalog = '{"servers":[{"id":"fixture-http","url":"http://127.0.0.1:1/mcp","headers":{"X-Test":"fixture"},"connectionId":"omit-in-strict-clients","description":"fixture"},{"id":"fixture-stdio","command":"node","args":["server.js"],"env":{"FIXTURE":"yes"}},{"id":"user-collision","url":"http://127.0.0.1:2/mcp"}]}'
     Write-Fixture (Join-Path $SourceRoot 'content/mcp-servers.json') $catalog
+
+    # Claude Code: a read-only agent inherits the whole MCP pool, so the adapter denies the
+    # state-changing tools of the servers this ruleset installs (toolsToDenylist.readOnly).
+    $claudeProject = Join-Path $Work 'claude-code'
+    [void][IO.Directory]::CreateDirectory((Join-Path $claudeProject '.claude'))
+    $null = Invoke-Installer $claudeProject @('init', '-Tools', 'claude-code')
+    $claudeReader = Get-Content -LiteralPath (Join-Path $claudeProject '.claude/agents/explorer.md') -Raw
+    $claudeWriter = Get-Content -LiteralPath (Join-Path $claudeProject '.claude/agents/developer.md') -Raw
+    Assert-True ($claudeWriter -notmatch '(?m)^disallowedTools:') 'claude-code: writer unexpectedly restricted'
+    $denyMatch = [regex]::Match($claudeReader, '(?m)^disallowedTools:\s*"([^"\r\n]+)"')
+    Assert-True $denyMatch.Success 'claude-code: no reader denylist'
+    $denied = @($denyMatch.Groups[1].Value -split ',\s*')
+    foreach ($name in @('Write', 'Edit', 'Bash', 'PowerShell', 'Monitor', 'EnterWorktree', 'mcp__1c-data-mcp__vcexecutecode',
+            'mcp__1c-templates-mcp__remember', 'mcp__1c-code-metadata-mcp__reindex', 'mcp__1c-graph-metadata-mcp__delete_graph_project',
+            'mcp__edt-mcp__modify_metadata', 'mcp__agent-browser')) {
+        Assert-True ($denied -contains $name) "claude-code: reader keeps $name"
+    }
+    foreach ($name in @('Read', 'Grep', 'Glob', 'mcp__1c-templates-mcp', 'mcp__1c-templates-mcp__recall', 'mcp__1c-graph-metadata-mcp__register_graph_project', 'mcp__1c-data-mcp__vcexecutequery')) {
+        Assert-True ($denied -notcontains $name) "claude-code: reader lost $name"
+    }
+    # Every denied tool must be a known one, recorded from the server image or named in the
+    # tool docs (gated tools): a renamed tool would leave a dead entry and an open hole.
+    $toolDocs = (Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'content/skills/mcp-1c-tools/docs') -Filter '*.md' |
+            ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
+    $denyWithTool = @($denied | Where-Object { $_ -match '^mcp__.+?__.+$' })
+    Assert-True ($denyWithTool.Count -gt 40) "claude-code: only $($denyWithTool.Count) full tool names denied"
+    foreach ($entry in $denyWithTool) {
+        $null = $entry -match '^mcp__(?<server>.+?)__(?<tool>.+)$'
+        $server = $Matches['server']; $toolName = $Matches['tool']
+        $recorded = Join-Path $RepoRoot "tools/tests/eval-mocks/$server/_tools.json"
+        $names = @()
+        if (Test-Path -LiteralPath $recorded) {
+            $names = @([regex]::Matches([IO.File]::ReadAllText($recorded), '(?m)^\s{0,8}"name":\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        }
+        Assert-True ($names -contains $toolName -or $toolDocs -match ('\b' + [regex]::Escape($toolName) + '\b')) "claude-code: unknown denied tool $entry"
+    }
+    Pass 'claude-code: read-only agents lose state-changing tools, writers keep theirs'
+
+    # The DSH-1C bundle calls "init -Tools dsh" even in an empty project.
+    $project = Join-Path $Work 'dsh'
+    [void][IO.Directory]::CreateDirectory($project)
+    $log = Invoke-Installer $project @('init', '-Tools', 'dsh')
+    $manifest = Read-Json (Join-Path $project '.ai-rules.json')
+    Assert-True (@($manifest.tools).Count -eq 1 -and $manifest.tools[0] -eq 'dsh') 'DSH: manifest tool'
+    Assert-True (@($manifest.mcpServers).Count -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $project '.mcp.json'))) 'DSH: unexpected managed MCP'
+    Assert-True ($log -notmatch 'vibecoding1c\.ru/harnesses') 'DSH: offered to install the selected harness'
+    foreach ($rel in @('.dsh/rules-1c/probe.md', '.dsh/agents-1c/explorer.md', '.dsh/commands-1c/probe.md', '.dsh/skills/probe/SKILL.md')) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $project $rel)) "DSH: missing $rel"
+        Assert-True ($manifest.files.$rel.owners -contains 'dsh') "DSH: missing owner for $rel"
+    }
+    $entry = Get-Content -LiteralPath (Join-Path $project 'AGENTS.md') -Raw
+    Assert-True ($entry.Contains('.dsh/rules-1c/probe.md') -and $entry.Contains('.dsh/skills/probe/SKILL.md')) 'DSH: canonical links'
+    Write-Fixture (Join-Path $project '.dsh/rules-1c/probe.md') '# locally edited rule'
+    $null = Invoke-Installer $project @('update')
+    Assert-True ((Get-Content -LiteralPath (Join-Path $project '.dsh/rules-1c/probe.md') -Raw) -eq '# locally edited rule') 'DSH: update overwrote an edited rule'
+
+    $project = Join-Path $Work 'detected-dsh'
+    Write-Fixture (Join-Path $project '.dsh/features.json') '{}'
+    $log = Invoke-Installer $project @('init')
+    Assert-True ($log -match 'Detected tool: dsh \(auto-selected\)') 'DSH: project marker detection'
+    $null = Invoke-Installer $project @('add', '-Tool', 'cursor')
+    $null = Invoke-Installer $project @('remove', '-Tool', 'dsh')
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $project '.dsh/commands-1c/probe.md'))) 'DSH: scoped removal left managed scenario'
+    Assert-True (Test-Path -LiteralPath (Join-Path $project '.dsh/features.json')) 'DSH: scoped removal deleted user settings'
+    Assert-True (Test-Path -LiteralPath (Join-Path $project '.cursor/rules/probe.mdc')) 'DSH: removal affected Cursor'
+    $null = Invoke-Installer $project @('add', '-Tool', 'dsh')
+    $manifest = Read-Json (Join-Path $project '.ai-rules.json')
+    Assert-True ($manifest.mcpServers -contains 'fixture-http') 'DSH: add lost Cursor MCP entries'
+    Assert-True (Test-Path -LiteralPath (Join-Path $project '.dsh/commands-1c/probe.md')) 'DSH: add did not restore scenario'
+    Pass 'dsh: explicit init, discovery, update, add and scoped removal'
 
     $clients = @(
         @{ Id = 'zcode'; Dir = '.zcode'; Mcp = '.zcode/config.json' },
@@ -199,6 +269,103 @@ try {
     Assert-True ($manifest.tools[0] -eq 'mimocode') 'MiMo JSONC detection'
     Assert-True ((Get-Content -LiteralPath (Join-Path $project 'mimocode.jsonc') -Raw) -eq $jsonc) 'MiMo JSONC overwritten'
     Pass 'MiMo JSONC discovery and preservation'
+
+    # Codex: commands become skills in .agents/skills/, the project folder Codex
+    # scans; nothing goes to the user's ~/.codex. A command named like a skill
+    # gets `-command`; a skill directory the user already has is kept.
+    Write-Fixture (Join-Path $SourceRoot 'AGENTS.md') '# Read content/rules/probe.md, content/commands/probe.md and content/skills/probe/SKILL.md on demand.'
+    Write-Fixture (Join-Path $SourceRoot 'content/commands/service.md') "---`ndescription: Fixture service command`nuserOnly: true`n---`n# Service`nUse `$ARGUMENTS."
+    Write-Fixture (Join-Path $SourceRoot 'content/commands/taken.md') "---`ndescription: Fixture taken command`n---`n# Taken"
+    $project = Join-Path $Work 'codex'
+    [void][IO.Directory]::CreateDirectory((Join-Path $project '.codex'))
+    $userSkill = Join-Path $project '.agents/skills/taken/SKILL.md'
+    Write-Fixture $userSkill "---`nname: taken`ndescription: the user's own skill`n---`n# Mine"
+    $null = Invoke-Installer $project @('init')
+    $manifest = Read-Json (Join-Path $project '.ai-rules.json')
+    Assert-True ($manifest.tools[0] -eq 'codex') 'Codex: detection'
+    $keys = @($manifest.files.PSObject.Properties.Name)
+    Assert-True (@($keys | Where-Object { [IO.Path]::IsPathRooted($_) }).Count -eq 0) 'Codex: a file was placed outside the project'
+    $skills = Join-Path $project '.agents/skills'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $skills 'probe/SKILL.md') -Raw).Contains('Fixture skill')) 'Codex: source skill missing'
+    $command = Get-Content -LiteralPath (Join-Path $skills 'probe-command/SKILL.md') -Raw
+    Assert-True ($command -match '(?m)^name: probe-command' -and $command -match '(?m)^description: "?Fixture command' -and $command.Contains('Arguments: `input`')) 'Codex: command skill shape'
+    $service = Get-Content -LiteralPath (Join-Path $skills 'service/SKILL.md') -Raw
+    Assert-True ($service.Contains('never start it on your own') -and $service.Contains('`$ARGUMENTS` below means')) 'Codex: userOnly / arguments notes'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $skills 'service/agents/openai.yaml') -Raw) -match 'allow_implicit_invocation: false') 'Codex: implicit invocation not disabled'
+    Assert-True ((Get-Content -LiteralPath $userSkill -Raw).Contains('# Mine') -and -not ($keys -like '.agents/skills/taken/*')) 'Codex: user skill overwritten'
+    $entry = Get-Content -LiteralPath (Join-Path $project 'AGENTS.md') -Raw
+    Assert-True ($entry.Contains('.codex/rules/probe.md') -and $entry.Contains('.agents/skills/probe-command/SKILL.md') -and $entry.Contains('.agents/skills/probe/SKILL.md')) 'Codex: canonical links'
+    Pass 'codex: commands as skills, name collision, user skill kept'
+
+    # An update over an earlier install: managed prompts (user scope, here a
+    # stand-in home) and `.codex/skills/` copies are removed, edited ones kept.
+    $prompts = Join-Path $Work 'home/.codex/prompts'
+    $legacy = [ordered]@{
+        (Join-Path $prompts 'probe.md') = 'clean'
+        (Join-Path $prompts 'service.md') = 'edited'
+        '.codex/skills/probe/SKILL.md' = 'clean'
+        '.codex/skills/edited/SKILL.md' = 'edited'
+    }
+    $raw = Get-Content -LiteralPath (Join-Path $project '.ai-rules.json') -Raw | ConvertFrom-Json
+    foreach ($key in $legacy.Keys) {
+        $path = if ([IO.Path]::IsPathRooted($key)) { $key } else { Join-Path $project $key }
+        Write-Fixture $path '# shipped'
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower()
+        if ($legacy[$key] -eq 'edited') { Write-Fixture $path '# shipped, then edited' }
+        $source = if ($key -like '*prompts*') { 'content/commands/' + (Split-Path $key -Leaf) } else { 'content/skills/probe' }
+        $raw.files | Add-Member -NotePropertyName $key -NotePropertyValue ([pscustomobject]@{ source = $source; installedHash = $hash; owners = @('codex') })
+    }
+    Write-Fixture (Join-Path $project '.codex/skills/mine/SKILL.md') '# untracked'
+    [IO.File]::WriteAllText((Join-Path $project '.ai-rules.json'), ($raw | ConvertTo-Json -Depth 20), $Utf8)
+    $log = Invoke-Installer $project @('update')
+    $keys = @((Read-Json (Join-Path $project '.ai-rules.json')).files.PSObject.Properties.Name)
+    Assert-True (@($keys | Where-Object { [IO.Path]::IsPathRooted($_) -or $_ -like '.codex/skills/*' }).Count -eq 0) 'Codex update: legacy entries still tracked'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $prompts 'probe.md')) -and (Test-Path -LiteralPath (Join-Path $prompts 'service.md'))) 'Codex update: prompts migration'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $project '.codex/skills/probe'))) 'Codex update: managed .codex/skills copy left'
+    Assert-True ((Test-Path -LiteralPath (Join-Path $project '.codex/skills/edited/SKILL.md')) -and (Test-Path -LiteralPath (Join-Path $project '.codex/skills/mine/SKILL.md'))) 'Codex update: user files removed'
+    Assert-True ($log -match 'Kept 2 of them') 'Codex update: edited copies not reported'
+    Assert-True (Test-Path -LiteralPath (Join-Path $skills 'probe-command/SKILL.md')) 'Codex update: command skill lost'
+    $log = Invoke-Installer $project @('doctor')
+    Assert-True ($log -match 'All \d+ files match manifest') 'Codex: doctor integrity'
+    $null = Invoke-Installer $project @('remove', '-Tool', 'codex')
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $skills 'probe-command/SKILL.md')) -and -not (Test-Path -LiteralPath (Join-Path $skills 'service/agents/openai.yaml'))) 'Codex: remove left managed skills'
+    Assert-True ((Get-Content -LiteralPath $userSkill -Raw).Contains('# Mine')) 'Codex: remove deleted the user skill'
+    Pass 'codex: update migrates prompts and .codex/skills, remove keeps user skills'
+
+    # Kimi, Pi and Command Code read .agents/skills/ too. Beside Codex they
+    # share it: one copy per skill and per command, no own skills or commands
+    # folder. Added to an installed reader, Codex takes over its old copies;
+    # removed again, the reader gets its own folder back on update.
+    $readers = @{ kimi = @('.kimi-code/skills'); pi = @('.pi/skills', '.pi/prompts'); 'command-code' = @('.commandcode/skills', '.commandcode/commands') }
+    $project = Join-Path $Work 'codex-shared'
+    [void][IO.Directory]::CreateDirectory($project)
+    $null = Invoke-Installer $project @('init', '-Tools', 'codex,kimi,pi,command-code')
+    $manifest = Read-Json (Join-Path $project '.ai-rules.json')
+    $skills = Join-Path $project '.agents/skills'
+    foreach ($rel in @('probe/SKILL.md', 'probe-command/SKILL.md', 'service/SKILL.md')) {
+        $owners = @($manifest.files.('.agents/skills/' + $rel).owners)
+        Assert-True ((Test-Path -LiteralPath (Join-Path $skills $rel)) -and $owners.Count -eq 4) "Shared: $rel not owned by all four"
+    }
+    foreach ($dir in @($readers.Values | ForEach-Object { $_ })) {
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $project $dir))) "Shared: $dir created beside .agents/skills"
+    }
+    $entry = Get-Content -LiteralPath (Join-Path $project 'AGENTS.md') -Raw
+    Assert-True ($entry.Contains('.agents/skills/probe/SKILL.md') -and $entry.Contains('.agents/skills/probe-command/SKILL.md')) 'Shared: canonical links'
+    $null = Invoke-Installer $project @('remove', '-Tool', 'codex')
+    Assert-True (Test-Path -LiteralPath (Join-Path $skills 'probe/SKILL.md')) 'Shared: removing Codex removed a skill the others read'
+    $null = Invoke-Installer $project @('update')
+    Assert-True (-not (Test-Path -LiteralPath $skills)) 'Shared: .agents/skills left after Codex was removed'
+    foreach ($tool in $readers.Keys) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $project ($readers[$tool][0] + '/probe/SKILL.md'))) "Shared: $tool did not get its own skills back"
+    }
+    Write-Fixture (Join-Path $project '.kimi-code/skills/probe/SKILL.md') '# edited by the user'
+    $null = Invoke-Installer $project @('add', '-Tool', 'codex')
+    $manifest = Read-Json (Join-Path $project '.ai-rules.json')
+    Assert-True (@($manifest.files.'.agents/skills/probe/SKILL.md'.owners).Count -eq 4) 'Shared: add -Tool codex did not share the folder'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $project '.pi/prompts/probe.md')) -and -not (Test-Path -LiteralPath (Join-Path $project '.commandcode/commands/probe.md'))) 'Shared: old command copies left'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $project '.kimi-code/skills/probe/SKILL.md') -Raw).Contains('edited by the user')) 'Shared: edited copy deleted'
+    Assert-True (-not ($manifest.files.PSObject.Properties.Name -like '.kimi-code/skills/*')) 'Shared: edited copy still tracked'
+    Pass 'codex beside kimi, pi and command-code: one shared skills folder'
     Write-Host "Passed: $script:Passed"
 }
 finally {

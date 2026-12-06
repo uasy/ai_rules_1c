@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-# cf-info v1.4 — Compact summary of 1C configuration root
+# cf-info v1.12 — Compact summary of 1C configuration root
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Synced with cf-info.ps1 v1.12 (upstream 4a8f523): 46 canonical types
+#        (PaletteColor / ExternalDataSource), and the OneColumn home page, whose single
+#        column is <Column> — read and shown as such instead of LeftColumn/RightColumn.
 
 import argparse
 import os
@@ -91,20 +94,20 @@ def get_prop_ml(prop_name):
     n = props_node.find(f"md:{prop_name}", NS)
     return get_ml_text(n)
 
-# --- Type name maps (canonical order, 44 types) ---
+# --- Type name maps (canonical order, 46 types) ---
 type_order = [
     "Language", "Subsystem", "StyleItem", "Style",
     "CommonPicture", "SessionParameter", "Role", "CommonTemplate",
     "FilterCriterion", "CommonModule", "CommonAttribute", "ExchangePlan",
     "XDTOPackage", "WebService", "HTTPService", "WSReference",
     "EventSubscription", "ScheduledJob", "SettingsStorage", "FunctionalOption",
-    "FunctionalOptionsParameter", "DefinedType", "CommonCommand", "CommandGroup",
+    "FunctionalOptionsParameter", "DefinedType", "Bot", "PaletteColor", "CommonCommand", "CommandGroup",
     "Constant", "CommonForm", "Catalog", "Document",
     "DocumentNumerator", "Sequence", "DocumentJournal", "Enum",
     "Report", "DataProcessor", "InformationRegister", "AccumulationRegister",
     "ChartOfCharacteristicTypes", "ChartOfAccounts", "AccountingRegister",
     "ChartOfCalculationTypes", "CalculationRegister",
-    "BusinessProcess", "Task", "IntegrationService",
+    "BusinessProcess", "Task", "ExternalDataSource", "IntegrationService",
 ]
 
 type_ru_names = {
@@ -124,7 +127,8 @@ type_ru_names = {
     "ChartOfCharacteristicTypes": "ПВХ", "ChartOfAccounts": "Планы счетов",
     "AccountingRegister": "Регистры бухгалтерии", "ChartOfCalculationTypes": "ПВР",
     "CalculationRegister": "Регистры расчёта", "BusinessProcess": "Бизнес-процессы",
-    "Task": "Задачи", "IntegrationService": "Сервисы интеграции",
+    "Task": "Задачи", "ExternalDataSource": "Внешние источники данных",
+    "IntegrationService": "Сервисы интеграции",
 }
 
 # --- Read panel layout (Ext/ClientApplicationInterface.xml) ---
@@ -192,7 +196,8 @@ def get_home_page_layout():
     tn = hp_root.find(f"{{{HP_NS}}}WorkingAreaTemplate")
     if tn is not None and tn.text:
         result["template"] = tn.text.strip()
-    for col_name, key in (("LeftColumn", "left"), ("RightColumn", "right")):
+    # The OneColumn template keeps its single column in <Column>.
+    for col_name, key in (("Column", "left"), ("LeftColumn", "left"), ("RightColumn", "right")):
         col = hp_root.find(f"{{{HP_NS}}}{col_name}")
         if col is None:
             continue
@@ -370,7 +375,10 @@ if args.Mode == "overview" and not args.Section:
     if home_page:
         out("--- Начальная страница ---")
         out(f"  Шаблон: {home_page['template']}")
-        out(f"  LeftColumn: {len(home_page['left'])}, RightColumn: {len(home_page['right'])}  (детали: -Section home-page)")
+        if home_page['template'] == "OneColumn":
+            out(f"  Column: {len(home_page['left'])}  (детали: -Section home-page)")
+        else:
+            out(f"  LeftColumn: {len(home_page['left'])}, RightColumn: {len(home_page['right'])}  (детали: -Section home-page)")
         out()
 
     # Object counts table
@@ -402,7 +410,13 @@ if args.Section == "home-page":
         out()
         out(f"Шаблон: {home_page['template']}")
         out()
-        for col_lbl, col_key in (("LeftColumn", "left"), ("RightColumn", "right")):
+        # With OneColumn the only column is <Column>; the labels are the XML names the
+        # platform expects. An assignment, not an if: a pipeline would unwrap the outer
+        # one-element array.
+        sides = [("LeftColumn", "left"), ("RightColumn", "right")]
+        if home_page['template'] == "OneColumn":
+            sides = [("Column", "left")]
+        for col_lbl, col_key in sides:
             items = home_page[col_key]
             if not items:
                 out(f"{col_lbl}: —")
@@ -511,7 +525,10 @@ if args.Mode == "full" and not args.Section:
     if home_page:
         out("--- Начальная страница ---")
         out(f"  Шаблон: {home_page['template']}")
-        out(f"  LeftColumn: {len(home_page['left'])}, RightColumn: {len(home_page['right'])}  (детали: -Section home-page)")
+        if home_page['template'] == "OneColumn":
+            out(f"  Column: {len(home_page['left'])}  (детали: -Section home-page)")
+        else:
+            out(f"  LeftColumn: {len(home_page['left'])}, RightColumn: {len(home_page['right'])}  (детали: -Section home-page)")
         out()
 
     # --- Section: Storages & default forms ---

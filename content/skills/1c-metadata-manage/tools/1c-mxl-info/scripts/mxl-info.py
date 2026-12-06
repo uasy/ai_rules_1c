@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# mxl-info v1.2 — Analyze 1C spreadsheet structure
+# mxl-info v1.7 — Analyze 1C spreadsheet structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 
 import argparse
@@ -45,7 +45,55 @@ if not os.path.isfile(template_path):
     sys.exit(1)
 
 # --- Load XML ---
-tree = etree.parse(template_path, etree.XMLParser(remove_blank_text=True))
+def format_xml_parse_error(path, exc):
+    """Parser error as a block: place, parser message and the file line with a pointer."""
+    error = getattr(exc, "error_log", None)
+    entry = error.last_error if error is not None and len(error) else None
+    if entry is None:
+        inner = exc
+        while getattr(inner, "__cause__", None) is not None:
+            inner = inner.__cause__
+        return [f"[ERROR] Cannot read XML: {inner}"]
+    line_no = entry.line or 1
+    position = entry.column or 1
+    message = (entry.message or "").strip()
+    out = [f"[ERROR] Not well-formed XML (line {line_no}, position {position}):",
+           f"        {message}"]
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
+            file_lines = handle.read().split("\n")
+    except OSError:
+        return out
+    if line_no > len(file_lines):
+        return out
+    raw = file_lines[line_no - 1].rstrip("\r").replace("\t", " ")
+    text = raw.lstrip(" ")
+    if text == "":
+        return out
+    col = max(0, position - 1 - (len(raw) - len(text)))
+    prefix = ""
+    suffix = ""
+    if len(text) > 120:
+        start = max(0, min(col - 60, len(text) - 120))
+        if start > 0:
+            prefix = "..."
+        if start + 120 < len(text):
+            suffix = "..."
+        text = text[start:start + 120]
+        col -= start
+    col = min(col, len(text))
+    gutter = f"        {line_no} | "
+    out.append(gutter + prefix + text + suffix)
+    out.append(" " * (len(gutter) + len(prefix) + col) + "^")
+    return out
+
+
+try:
+    tree = etree.parse(template_path, etree.XMLParser(remove_blank_text=True))
+except (etree.XMLSyntaxError, OSError) as exc:
+    for line in format_xml_parse_error(template_path, exc):
+        print(line)
+    sys.exit(1)
 root = tree.getroot()
 
 NS = {

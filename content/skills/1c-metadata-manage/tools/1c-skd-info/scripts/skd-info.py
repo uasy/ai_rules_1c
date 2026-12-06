@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# skd-info v1.8 — Analyze 1C DCS structure
+# skd-info v1.15 — Analyze 1C DCS structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 
 import argparse
@@ -79,7 +79,15 @@ def get_compact_type(value_type_node):
         elif raw == "xs:boolean":
             types.append("Boolean")
         elif raw == "xs:dateTime":
-            types.append("DateTime")
+            # Date composition comes from DateFractions; without a qualifier the platform reads DateTime
+            df = value_type_node.find("v8:DateQualifiers/v8:DateFractions", NSMAP)
+            frac = (df.text or "").strip() if df is not None else ""
+            if frac == "Date":
+                types.append("Date")
+            elif frac == "Time":
+                types.append("Time")
+            else:
+                types.append("DateTime")
         elif raw == "v8:StandardPeriod":
             types.append("StandardPeriod")
         elif raw == "v8:StandardBeginningDate":
@@ -1196,15 +1204,22 @@ def main():
                     for f in filters:
                         lines.append(f"  {f}")
 
-                # Data parameters
-                data_params = settings.findall("dcsset:dataParameters/dcsset:item", NSMAP)
+                # Data parameters (items are in the dcscor namespace; values may be a list)
+                data_params = settings.findall("dcsset:dataParameters/dcscor:item", NSMAP)
                 if data_params:
                     dp_strs = []
                     for dp in data_params:
                         dp_param = dp.find("dcscor:parameter", NSMAP)
-                        dp_val = dp.find("dcscor:value", NSMAP)
-                        if dp_param is not None and dp_val is not None:
-                            dp_strs.append(f'{(dp_param.text or "")}="{(dp_val.text or "")}"')
+                        dp_vals = dp.findall("dcscor:value", NSMAP)
+                        if dp_param is not None and dp_vals:
+                            # Standard period by variant; a list of values in square brackets
+                            vs = []
+                            for v in dp_vals:
+                                var = v.find("v8:variant", NSMAP)
+                                text = (var.text or "") if var is not None else (v.text or "")
+                                vs.append(f'"{text}"')
+                            v_text = "[" + ", ".join(vs) + "]" if len(vs) > 1 else vs[0]
+                            dp_strs.append(f"{(dp_param.text or '')}={v_text}")
                     if dp_strs:
                         lines.append("")
                         lines.append("DataParams: " + ", ".join(dp_strs))
