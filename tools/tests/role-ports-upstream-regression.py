@@ -297,6 +297,35 @@ class RolePortsUpstreamRegression(unittest.TestCase):
         self.assertLess(config_text.index("<Role>БазовыеПрава</Role>"),
                         config_text.index("<Role>Менеджер</Role>"))
 
+    def test_compile_translates_only_type_positions(self):
+        """v1.51: only Type positions translate; a name that looks like a type stays."""
+        self.write_config(role_names=(), extra_children=("<Catalog>Документ</Catalog>",))
+        write_xml(self.src / "Catalogs" / "Документ.xml",
+                  catalog_xml("Документ", [("ИНН", ATTRIBUTE_UUID)]))
+        run = self.compile({
+            "name": "Позиции",
+            "setForAttributesByDefault": False,
+            "objects": [
+                "Справочник.Документ.Реквизит.ИНН: @view",
+            ],
+        })
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["Catalog.Документ.Attribute.ИНН"], list(self.object_map("Позиции")))
+
+    def test_compile_accepts_any_case_of_alias_and_english_name(self):
+        """v1.51: the canon lookup is case-insensitive for synonyms and English names."""
+        self.write_config(role_names=(), extra_children=("<Catalog>Товары</Catalog>",))
+        write_xml(self.src / "Catalogs" / "Товары.xml", catalog_xml("Товары", []))
+        run = self.compile({
+            "name": "Регистр",
+            "setForAttributesByDefault": False,
+            "objects": ["catalog.Товары: read"],
+        })
+        self.assertEqual(0, run.returncode, run.stderr)
+        objects = self.object_map("Регистр")
+        self.assertEqual(["Catalog.Товары"], list(objects))
+        self.assertEqual(["Read"], list(objects["Catalog.Товары"]))
+
     def test_compile_refusal_writes_nothing(self):
         self.write_config(role_names=("Старая",))
         before = (self.src / "Configuration.xml").read_bytes()

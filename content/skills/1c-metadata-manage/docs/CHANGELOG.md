@@ -2,6 +2,37 @@
 
 The PowerShell tools under `tools/` are vendored from [Nikolay-Shirokov/cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills) (MIT). This file holds the per-document sync notes that used to close each `docs/*.md` (what each upstream sync changed, what was cross-checked and what stays deliberately local). It is maintainer history — nothing loads it during a task; the operational description of every tool lives in the domain doc named by each heading.
 
+## Local delta 2026-12-06 — upstream `7e66636` (Python peers)
+
+The vendored upstream moved from `4a8f523` to `7e66636` (129 paths, 26 scripts). The Python peers were
+re-ported for the 15 changed command pairs; the registry of the delta is `adaptation.md`, section B.
+
+- `meta-compile.py` v1.133: `ScheduledJob` schedule (`Ext/Schedule.xml`, the `schedule` keys, the
+  `modules` flag); an integer field is matched against the raw value, as the canon does.
+- `cfe-validate.py` v1.39: check 21 (borrowed predefined items; `CodeType` for a catalog only) and the
+  cached `Test-ObjectAdopted`.
+- `skd-compile.py` v1.149 / `skd-edit.py` v1.53: XSD child order for `<role>`, `<dataSetLink>` and
+  parameters, `orderExpression` taken out of `roleExtras`, `additionalProperties` as `xs:NMTOKEN` with
+  scalar values only, `itemsViewMode` warned and skipped on a table/chart; the editor's semantic
+  filter-duplicate check (absent `use` = true, absent `viewMode` = Normal, cosmetic children ignored).
+- `cfe-borrow.py` v1.69: inherited code properties (`Catalog` includes `CodeType`, a Chart of
+  Characteristic Types does not), the empty `<Content/>` of a borrowed subsystem, source-order
+  positions for the main-attribute extra properties, the file's own EOL for `PropertyState`, and
+  nested-subsystem chains (borrow, link-based actualization, renames, name swap, duplicate-link
+  refusal).
+- Smaller branch changes in `cfe-patch-method.py`, `cfe-transfer.py`, `cf-edit.py`, `interface-edit.py`,
+  `role-compile.py`, `role-edit.py`, `subsystem-compile.py`, `subsystem-edit.py`, `meta-edit.py` and
+  `meta-validate.py`.
+
+Focused evidence: `skd-mxl-upstream-regression.py` 78 tests, OK (skip 1);
+`cfe-borrow-upstream-regression.py`, `meta-compile-schedule-regression.py` and
+`cfe-validate-upstream-regression.py` all passed; the role/interface/patch suites were collected on
+their groups. The broad suite and the PowerShell-host comparison were not run here; no platform run is
+claimed.
+
+Known narrow difference: the schedule integer guard uses the ASCII class `[0-9]` where the canon's
+`\d` is Unicode-wide; the canon's own conversion is ASCII, so the rule was not widened.
+
 ## Local delta 2026-12-04 — borrowed-owner own children (1368, final available scope)
 
 Accepted final baseline **1368**: **46 own kinds** plus **52 borrowed-owner child pairs**
@@ -1054,6 +1085,10 @@ No script files were brought into `tools/` — the operations are pure module-te
 
 ## cf-manage.md
 
+### Local fix `2026-11-25` — nested validator runs pass `-ExecutionPolicy Bypass`
+
+`cf-edit` v1.37 → **v1.38**: its sibling `cf-validate` was started with `-NoProfile -File` only. The child inherits a policy only through `PSExecutionPolicyPreference`, which `-ExecutionPolicy` sets; a parent started without it (pwsh 7, whose RemoteSigned default runs the parent) leaves it unset, the child Windows PowerShell 5.1 applies its own policy, and on a machine where that is Restricted the auto-validation failed with "running scripts is disabled on this system" although the edit itself ran. The nested launch now passes `-ExecutionPolicy Bypass`. Pinned by a static case in `tools/tests/metadata-tools-regression.ps1` (no nested `-NoProfile … -File` launch in `tools/**/*.ps1` without the flag).
+
 ### Upstream sync 2026-11-17 (4fc37e1)
 
 `cf-edit` v1.33 → **v1.37**, `cf-info` v1.10 → **v1.12**, `cf-init` v1.17 → **v1.18**. `cf-validate` did not change. `cf-edit-reference.md` is retargeted to the same pin.
@@ -1123,6 +1158,34 @@ The PowerShell scripts under `tools/1c-cf-manage/scripts/` were refreshed from [
 - Platform 8.5 support — new compatibility-mode and interface-mode values plus the new XML header format. (Same upgrade in `cfe-validate`, `epf-validate`, `skd-validate`.)
 
 ## cfe-manage.md
+
+### Upstream sync 2026-12-03 (168f10a)
+
+`cfe-borrow` v1.67 → **v1.69**, `cfe-validate` v1.37 → **v1.39**.
+
+- **Borrowed predefined items** (bc2b8c5): borrowed catalogs inherit `CodeLength` / `CodeType` / `CodeAllowedLength`, and charts of characteristic types inherit `CodeLength` / `CodeAllowedLength`. `meta-edit add-predefined` supplies the corresponding object state and item markers (see `meta-manage.md`). New `cfe-validate` check 21 verifies that state, the explicit code properties and `ExtensionState` on items; `Test-ObjectAdopted` now also works without default roles.
+- **Canonical property order** (168f10a): a repeated `-BorrowMainAttribute` pass inserts missing properties at their source-order positions instead of after `ExtendedConfigurationObject`; a second form of the same object no longer moves `Hierarchical` / `DescriptionLength`. Check 21 matches `Predefined` case-insensitively and points missing code properties to `meta-edit modify-property`.
+
+Local deltas kept: every documented `cfe-borrow` Configurator-shape deviation, `.dev.env` `NEW_OBJECT_POSITION`, Russian subobject kinds and missing-export failures; both local `cfe-validate` form checks. Python `cfe-borrow` / `cfe-validate`, the upstream fixture tree, test-runner changes and `docs/1c-extension-spec.md` are not vendored. The four test-only commits in the range are therefore not shipped.
+
+Verified on the merged files: upstream `catalog`, both new `cfe-validate` cases and `meta-edit/add-predefined-adopted` in both runtimes pass; local `cfe-borrow-regression.ps1` 19/19, `metadata-tools-regression.ps1 -Filter meta-edit*` 14/14 and `python-ports-regression.py --filter meta-edit*` 9/9.
+
+### Upstream sync 2026-12-01 (8656a98, three PowerShell scripts)
+
+`cfe-borrow` v1.63 → **v1.67**, `cfe-patch-method` v2.16 → **v2.17**, and `subsystem-edit` receives upstream v1.31 (downstream **v1.32**, because that number was already used by the local validator-launch fix).
+
+- **Nested subsystems** (161f007, 1b56d16, ac5a3df): `cfe-borrow -Object Subsystem.A.Subsystem.B` (or the one-level shorthand `Subsystem.A.B`) borrows the chain at any depth, registers every parent and writes an empty `<Content/>` plus the `CommandInterface` / `Extended` property state from format 2.19. Re-borrow is idempotent. `-Check` / `-Actualize` discover nested adopted subsystems, follow source renames by UUID in parent-first batch order, update parent registrations and full path references in extension XML, and repair old subsystem shells. A duplicate source link or a move between parents is refused.
+- **File EOL** (161f007): `Build-PropertyStateXml` in both `cfe-borrow` and `cfe-patch-method` joins lines with the target file's EOL instead of `Environment.NewLine`.
+- **Single regex replacement** (8656a98): form rename and subsystem canon migration use an instance `Regex.Replace(..., count=1)`; the static overload's fourth argument is `RegexOptions`, not a replacement count.
+- **`subsystem-edit`** (76a6c6e): `add-content` creates a missing `<Content>` as the last `Properties` child; `remove-content` without `<Content>` warns for every absent item and does not fail.
+
+Local deltas kept: all documented `cfe-borrow` Configurator-shape deviations, `.dev.env` `NEW_OBJECT_POSITION`, Russian subobject kinds and missing-export failures; the `.dev.env` `SUPPORT_GUARD`, sibling-validator path / refusal / exit propagation and `-ExecutionPolicy Bypass` in `subsystem-edit`. Python changes and the upstream fixture tree are not vendored: this distribution has no Python ports of these three tools.
+
+Verified on the merged files: local `cfe-borrow-regression.ps1` 19/19, subsystem cases of `metadata-tools-regression.ps1` 2/2, `vendored-drift.ps1` 80 families / 581 copies with no undeclared drift or order violations; upstream PowerShell cases against the merged scripts: nested subsystems 9/9 (including the related `cfe-validate` case), `subsystem-edit/add-content-no-content` 1/1 and `cfe-patch-method/module-created-flag` 1/1.
+
+### Local fix `2026-11-29` — nested validator runs pass `-ExecutionPolicy Bypass`
+
+`cfe-transfer` v1.61 → **v1.62**: the four staged-validator launches (package, template and the two object/form validator calls) now carry `-ExecutionPolicy Bypass`, like the other tools since the `2026-11-25` fix under cf-manage.md. `cfe-transfer` was vendored after that fix, so the static case of `tools/tests/metadata-tools-regression.ps1` failed on it. The run examples of `cfe-transfer`, `hygiene-check`, `form-decompile`, `meta-decompile` and `mxl-render`, also added after it, carry the flag too.
 
 ### Upstream sync 2026-11-27 (29a3a9e)
 
@@ -1532,6 +1595,10 @@ Script refreshed from [Nikolay-Shirokov/cc-1c-skills](https://github.com/Nikolay
 
 ## interface-manage.md
 
+
+### Local fix `2026-11-25` — nested validator run passes `-ExecutionPolicy Bypass`
+
+`interface-edit` v1.26 → **v1.27**: the sibling `interface-validate` launch now carries `-ExecutionPolicy Bypass`, as `cf-edit` (see cf-manage.md).
 ### Upstream sync `2026-11-01` (`2e75b0f`)
 
 `interface-edit` v1.8 → **v1.26**, `interface-validate` v1.1 → **v1.7**.
@@ -1554,6 +1621,13 @@ The PowerShell scripts under `tools/1c-interface-manage/scripts/` were refreshed
 
 ## meta-manage.md
 
+### Local fix `2026-12-04` — root `Configuration.xml` is accepted
+
+`meta-validate` v1.48 → **v1.49** (PowerShell and Python): the root `Configuration` type receives the existing structural-only checks (root, uuid, Name, format and enum properties) instead of `Unrecognized metadata type`. This is deliberately not a second full configuration validator: `cf-validate` and `dump-validate` still own composition and reference integrity. Both runtimes are pinned against the existing `config-dump` fixture: a valid root passes and an invalid configuration `Name` still fails.
+
+### Upstream sync 2026-12-03 (168f10a)
+
+`meta-edit` upstream v1.77 → v1.78, downstream v1.78 → **v1.79** (PowerShell and Python; the downstream number advances because v1.78 was already assigned locally). For an adopted catalog or chart of characteristic types, `add-predefined` now requires format 2.19+, writes `PropertyState Predefined=Extended` and marks new items `ExtensionState=Native`. It deliberately leaves the code properties unchanged; fresh `cfe-borrow` shells inherit them. All local refusals, the validator contract, `import-attribute` and the `.dev.env` support guard are preserved.
 ### Local delta `2026-11-28` — external object auto-validation uses the Python validator
 
 `meta-edit.py` validates an `ExternalDataProcessor` / `ExternalReport` with `1c-epf-validate/scripts/epf-validate.py` under the same interpreter, so no PowerShell host is needed; the preflight refusal before the write (missing validator), `-NoValidate` and the validator's exit code are unchanged. `meta-edit.ps1` keeps the upstream `epf-validate.ps1` path. This supersedes the 2026-11-17 note that the Python runtime runs the PowerShell script and refuses without a host.
@@ -1561,6 +1635,18 @@ The PowerShell scripts under `tools/1c-interface-manage/scripts/` were refreshed
 ### Upstream sync 2026-11-27 (29a3a9e)
 
 `meta-validate` v1.47 → **v1.48** (PowerShell and Python): adds `PaletteColor` to `structuralOnlyTypes` so 8.5 palette colors pass basic structural validation instead of failing as unrecognized. All local checks (6a–6d, 2, 6f, 6g, 6h, 8, 12, 16a) kept. Newly vendored **`meta-decompile` v0.71** (`tools/1c-meta-decompile/scripts/meta-decompile.ps1`, PowerShell-only, for drafting new objects by analogy). `meta-compile`, `meta-edit`, `meta-info` and `meta-remove` did not change.
+
+### Local fix `2026-11-25` — nested runs pass `-ExecutionPolicy Bypass`
+
+`meta-edit` v1.77 → **v1.78** (both runtimes) and `meta-compile` v1.132 → **v1.133**: the nested `meta-validate` launch of `meta-edit.ps1` and the batch child of `meta-compile.ps1` now pass `-ExecutionPolicy Bypass`; the `form-add` / `add-template` hints that `meta-edit.ps1` and `meta-edit.py` print carry it too, so an agent copying a hint does not hit the policy error. `/doctor` (`content/commands/doctor.md`) got the flag in its `validate-rules.ps1` command.
+
+### Local feature `2026-11-25` — ScheduledJob `schedule` writes `Ext/Schedule.xml`
+
+`meta-compile` v1.131 → **v1.132**, local: only the object properties of a `ScheduledJob` were written, so no tool could set a schedule and agents copied `Ext/Schedule.xml` from a neighbouring job. The new key `schedule` (all sub-keys optional: `beginTime` / `endTime` / `completionTime`, `beginDate` / `endDate`, `daysRepeatPeriod`, `weeksPeriod`, `repeatPeriodInDay`, `repeatPause`, `completionInterval`, `dayInMonth`, `weekDayInMonth`, `weekDays`, `months`) writes `ScheduledJobs/<Name>/Ext/Schedule.xml` in the Designer shape (UTF-8 BOM, tabs, CRLF, `version` = detected format). No key, no file. An unknown sub-key or an out-of-range value is refused before anything is written; `schedule` on another object type is refused. `ent:DetailedDailySchedules` is out of scope. Pinned by `tools/tests/metadata-tools-regression.ps1`; verified by loading the result into a file infobase on 8.3.24 and dumping it back.
+
+### Local feature `2026-11-25` — `modules: false`
+
+`meta-compile` v1.130 → **v1.131**, local: it always wrote empty `Ext/ObjectModule.bsl`, `ManagerModule.bsl`, `ValueManagerModule.bsl` and `RecordSetModule.bsl` stubs for the types that have them, so a report on a DCS with no code needed the files deleted by hand. The top-level definition key `modules: false` (default `true`) skips them and creates no `Ext/` directory just for them. `Module.bsl` of CommonModule / HTTPService / WebService and `CommandModule.bsl` of CommonCommand are not affected, existing files are never deleted. A non-boolean value is refused before anything is written. Pinned by `tools/tests/metadata-tools-regression.ps1`.
 
 ### Upstream sync 2026-11-17 (4fc37e1)
 
@@ -1707,6 +1793,18 @@ The compile/decompile/info scripts (`mxl-compile`, `mxl-decompile`, `mxl-info`) 
 
 ## role-manage.md
 
+### Upstream sync 2026-11-30 (44e9bbd, two PowerShell scripts)
+
+`role-compile` v1.51 and the downstream `role-edit` v1.13 receive upstream fixes `8d776833` and `44e9bbd`; the upstream version lines themselves did not change.
+
+- **Object paths translate only type positions** (`Type.Name[.Type.Name...]`). An object or attribute whose name is also a Russian type alias, such as `Документ`, `Обработка` or `ТабличнаяЧасть`, stays a name instead of becoming `Document` / `DataProcessor`. Previously `role-edit` could silently skip the intended node and `role-compile` wrote it under the wrong name.
+- **Aliases are case-insensitive and canonicalized.** Russian aliases and canonical English type / right names map to the canonical English spelling, so `catalog`, `attribute` and `read` are written as `Catalog`, `Attribute` and `Read`. The PowerShell hashtable already supplied case-insensitive lookup; the added English-value maps supply canonical output.
+- Local deltas kept: `.dev.env` `SUPPORT_GUARD` and `NEW_OBJECT_POSITION`, the existing-role `-Force` gate, the downstream validator path / refusal / exit propagation and the processing-instruction-safe compact-tag pass. The two `Translate-*` copies are added to `tools/tests/vendored-drift.registry.json`.
+- Not vendored: the Python changes, because this distribution ships no Python port of these two tools; the upstream fixture tree is represented by a focused real-tool case in `tools/tests/metadata-tools-regression.ps1`. The sync base advances for these two PowerShell scripts only.
+
+### Local fix `2026-11-25` — nested validator run passes `-ExecutionPolicy Bypass`
+
+`role-edit` v1.12 → **v1.13**: the sibling `role-validate` launch now carries `-ExecutionPolicy Bypass` (see cf-manage.md).
 ### Upstream sync 2026-11-17 (4fc37e1)
 
 `role-compile` v1.49 → **v1.51**, `role-edit` v1.11 → **v1.12**. `role-info` and `role-validate` did not change. No Python port of these two is vendored.
@@ -1749,6 +1847,16 @@ The PowerShell scripts under `tools/1c-role-{compile,info,validate}/scripts/` we
 - **All 10 validators** (`role-validate`, `meta-validate`, `epf-validate`, `skd-validate`, `cf-validate`, `cfe-validate`, `form-validate`, `mxl-validate`, `subsystem-validate`, `interface-validate`) now emit a single one-liner by default; the full per-check trace is available via `-Detailed`. Each accepts a folder path as the primary file argument and resolves to the canonical XML file (e.g. `Roles/MyRole` → `Roles/MyRole/Ext/Rights.xml`). The universal `-Path` parameter is supported in addition to the legacy named parameters (`-RolePath`, `-FormPath`, `-TemplatePath`, `-ObjectPath`, …).
 
 ## skd-manage.md
+
+### Upstream sync 2026-12-03 (168f10a)
+
+`skd-edit` v1.52 → **v1.53** (1a1ff57): `add-filter` warns and skips a full duplicate in the same variant filter, including every duplicate inside a batch. Effective `use=true` and `viewMode=Normal` defaults are compared semantically; field names and design-time references ignore case, presentations and generated `userSettingID` values do not prevent deduplication. Unknown or nested item structures are not treated as duplicates. The local support guard and processing-instruction-safe compact-tag pass are preserved. The Python port is not vendored. Both new upstream PowerShell cases (`add-filter-dedup-batch`, `add-filter-idempotent-user`) pass on the merged script.
+
+### Upstream sync 2026-11-30 (8c30363, two PowerShell scripts)
+
+- `skd-compile` v1.146 → **v1.149**. Variant `additionalProperties` keys are checked before writing the template. The compiler accepts letters, decimal digits and `.-_:` in keys, escapes text values, formats numbers independently of locale, and rejects arrays and objects. [NMTOKEN fixes](https://github.com/Nikolay-Shirokov/cc-1c-skills/compare/d748ea4...8c30363)
+- The compiler and the updated editor (`skd-edit` v1.51 → **v1.52**) emit field roles and parameters in XSD order. The compiler also fixes data set links, handles field order expressions separately from roles, and warns about `itemsViewMode` on tables and charts. The editor inserts new children in schema order when updating an existing template. [Ordering fixes](https://github.com/Nikolay-Shirokov/cc-1c-skills/compare/fc2df5b...d748ea4)
+- Both scripts keep the local `.dev.env` support guard. The editor also keeps its handling of XML processing instructions. The sync base advances for these two scripts only. The upstream [Windows encoding fix](https://github.com/Nikolay-Shirokov/cc-1c-skills/commit/4a2c51f8f5ebc9a7bc085c2d776f72766e43592d) and [directory ACL fix](https://github.com/Nikolay-Shirokov/cc-1c-skills/commit/fc2df5ba617c665d126e5cd210985df4662f5d29) apply to Python launchers for `db-*` and `epf-*`. This distribution ships PowerShell launchers for those commands and uses direct arguments.
 
 ### Upstream sync 2026-11-17 (4fc37e1)
 
@@ -1835,6 +1943,13 @@ The PowerShell scripts under `tools/1c-skd-{compile,edit,info,validate}/scripts/
 
 ## subsystem-manage.md
 
+### Upstream sync 2026-12-01 (76a6c6e)
+
+`subsystem-edit` upstream v1.30 → v1.31, downstream v1.31 → **v1.32** (the downstream number advances because v1.31 was already assigned locally). `add-content` creates a missing `<Content>` as the last `Properties` child; `remove-content` without `<Content>` warns for every requested item and exits successfully. The `.dev.env` support guard and the sibling-validator contract stay local. The Python port is not vendored. The full combined sync note is under `cfe-manage.md`.
+
+### Local fix `2026-11-25` — nested validator runs pass `-ExecutionPolicy Bypass`
+
+`subsystem-compile` v1.39 → **v1.40** and `subsystem-edit` v1.30 → **v1.31**: the sibling `subsystem-validate` launch now carries `-ExecutionPolicy Bypass` (see cf-manage.md).
 ### Upstream sync 2026-11-17 (4fc37e1)
 
 `subsystem-compile` v1.37 → **v1.39**, `subsystem-edit` v1.29 → **v1.30**. `subsystem-info` and `subsystem-validate` did not change. The Python port of `subsystem-edit` is not vendored.

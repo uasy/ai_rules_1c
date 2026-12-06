@@ -1,4 +1,4 @@
-﻿# meta-validate v1.48 — Validate 1C metadata object structure
+﻿# meta-validate v1.49 — Validate 1C metadata object structure
 # Source: https://github.com/Nikolay-Shirokov/cc-1c-skills
 # Local (same in meta-validate.py): form registrations resolve to a descriptor
 # that parses and declares the same name (6a-6d); a scalar <Form>Name</Form> is
@@ -15,7 +15,8 @@
 # InformationRegister forbids Periodicity and DefaultRecordSetForm (12); a type
 # spelled with an export folder name (cfg:Catalogs.X) is an error (16a).
 # Format versions follow upstream check 24 (part vs descriptor = error, object vs
-# the dump = warning); the former local checks 1e / 6e are retired.
+# the dump = warning); the former local checks 1e / 6e are retired. Configuration
+# gets basic root/uuid/Name validation; full checks stay with cf-validate.
 [CmdletBinding(PositionalBinding=$false)]
 param(
 	[Parameter(Mandatory, Position=0)]
@@ -248,7 +249,7 @@ $validTypes = @(
 # Валидные типы метаданных без глубоких правил валидации — раньше падали как "Unrecognized"
 # (ложная ошибка на валидном объекте). Для них выполняется базовая структурная проверка (root/uuid/Name).
 $structuralOnlyTypes = @(
-	"Subsystem","Role","CommonForm","CommonCommand","CommandGroup","CommonAttribute",
+	"Configuration","Subsystem","Role","CommonForm","CommonCommand","CommandGroup","CommonAttribute",
 	"CommonTemplate","CommonPicture","SessionParameter","SettingsStorage","FilterCriterion",
 	"IntegrationService","Bot",
 	"FunctionalOption","FunctionalOptionsParameter","Language","Style","StyleItem",

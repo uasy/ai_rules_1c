@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # role-compile v1.51 — Compile 1C role from JSON
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
-# Synced with role-compile.ps1 v1.51 (upstream 4a8f523): the full rights tables of the
+# Synced with role-compile.ps1 v1.51 (upstream 7e66636): the canon lookup translates only Type
+#        positions and matches synonyms/English names case-insensitively; plus the full rights tables of the
 # platform, nested-kind and service-root expansion, the measured rights closure, the
 # canonical order of <object>/<right>, dropping values equal to the role default, the
 # format version of the configuration / external object, the ChildObjects registration
@@ -235,12 +236,36 @@ RIGHT_ALIASES = {
 }
 
 
+def _canon_map(aliases):
+    """Casefolded alias -> canonical English name (Russian synonym or any case of it)."""
+    table = {}
+    for alias, canonical in aliases.items():
+        table[alias.casefold()] = canonical
+    for canonical in aliases.values():
+        table[canonical.casefold()] = canonical
+    return table
+
+
+TYPE_NAMES_CANON = _canon_map(TYPE_ALIASES)
+RIGHT_NAMES_CANON = _canon_map(RIGHT_ALIASES)
+
+
 def translate_object_name(name):
-    return '.'.join(TYPE_ALIASES.get(part, part) for part in name.split('.'))
+    """Translate only the TYPE positions of an alternating Type.Name path.
+
+    `Справочник.Контрагенты.Реквизит.ИНН` -> `Catalog.Контрагенты.Attribute.ИНН`.
+    A name segment is never translated: an object or attribute called `Документ`
+    must not become `Document`, or the node is not found / written under a foreign
+    name (upstream v1.13/v1.51). Lookup is casefolded, as the PowerShell hashtable
+    is case-insensitive.
+    """
+    parts = name.split('.')
+    return '.'.join(TYPE_NAMES_CANON.get(part.casefold(), part) if index % 2 == 0 else part
+                    for index, part in enumerate(parts))
 
 
 def translate_right_name(name):
-    return RIGHT_ALIASES.get(name, name)
+    return RIGHT_NAMES_CANON.get(name.casefold(), name)
 
 
 # --- Known rights per object type (source: docs/1c-role-spec.md) ---

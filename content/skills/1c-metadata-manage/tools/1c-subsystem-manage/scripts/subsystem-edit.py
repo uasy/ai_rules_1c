@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-# subsystem-edit v1.30 — Edit existing 1C subsystem XML
+# subsystem-edit v1.32 — Edit existing 1C subsystem XML
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
-# Synced with subsystem-edit.ps1 v1.30 (upstream 4a8f523): BOM/UTF-16/strict-UTF-8 JSON input
+# Synced with subsystem-edit.ps1 v1.32 (upstream 7e66636): a missing <Content> no longer stops
+#        add-content (it is created, as the XSD order requires) or remove-content (nothing to
+#        remove — per-item warnings); plus BOM/UTF-16/strict-UTF-8 JSON input
 #        with one-line diagnostics, element-text escaping (quotes stay raw), the Bot content
 #        type, the xmlns:pal namespace of format 2.21 in a child stub, files written without a
 #        final newline, and the validator exit code as the run's result.
@@ -543,21 +545,24 @@ def main():
     # --- Operations ---
     def do_add_content(items):
         nonlocal add_count
+        props_indent = get_child_indent(props_el)
         content_el = None
         for child in props_el:
             if isinstance(child.tag, str) and localname(child) == "Content":
                 content_el = child
                 break
+        # Content is the last element in Properties per the XSD; a scaffold without it
+        # (a borrowed or an older dump) must not block the edit — create it in place.
         if content_el is None:
-            print("No <Content> element found", file=sys.stderr)
-            sys.exit(1)
+            content_el = etree.Element(f"{{{MD_NS}}}Content")
+            insert_before_closing(props_el, content_el, props_indent)
+            info("Created <Content> element")
 
         existing = set()
         for child in content_el:
             if isinstance(child.tag, str) and localname(child) == "Item":
                 existing.add((child.text or "").strip())
 
-        props_indent = get_child_indent(props_el)
         if len(content_el) == 0 and not (content_el.text and content_el.text.strip()):
             expand_self_closing(content_el, props_indent)
         content_indent = get_child_indent(content_el)
@@ -584,8 +589,10 @@ def main():
                 content_el = child
                 break
         if content_el is None:
-            print("No <Content> element found", file=sys.stderr)
-            sys.exit(1)
+            # No <Content> means the content is empty: nothing to delete, nothing to fail.
+            for item in items:
+                warn(f"Content item not found: {item}")
+            return
 
         for item in items:
             found = False

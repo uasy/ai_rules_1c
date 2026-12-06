@@ -233,7 +233,7 @@ Take the platform path from `.dev.env` `PLATFORM_PATH` (falling back to `.v8-pro
 ### 1. Create Infobase
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-create.ps1 -InfoBasePath "C:\Bases\NewDB"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-create.ps1 -InfoBasePath "C:\Bases\NewDB"
 ```
 
 | Extra Parameter | Description |
@@ -260,7 +260,7 @@ After creation: offer to register via `1c-db-manage add`.
 ### 2. Run 1C Enterprise
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-run.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-run.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin"
 ```
 
 | Extra Parameter | Description |
@@ -276,7 +276,7 @@ Launches 1C in background — control returns immediately.
 ### 3. Update Database Configuration
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-update.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-update.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin"
 ```
 
 Applies main configuration changes to the database configuration (`/UpdateDBCfg`). Required step after `db-load-cf`, `db-load-xml`, `db-load-git`.
@@ -305,7 +305,7 @@ The `ibcmd` branch does not terminate sessions by itself: the update fails while
 ### 4. Dump Configuration to CF
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-dump-cf.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -OutputFile "config.cf"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-dump-cf.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -OutputFile "config.cf"
 ```
 
 | Extra Parameter | Description |
@@ -319,7 +319,7 @@ powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/script
 ### 5. Load Configuration from CF
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-load-cf.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -InputFile "config.cf"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-load-cf.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -InputFile "config.cf"
 ```
 
 > **Warning**: Loading CF **completely replaces** the configuration. Request user confirmation before executing.
@@ -339,7 +339,7 @@ Within `/update1cbase` or `/deploy-and-test`, the apply stage is already part of
 ### 6. Dump Configuration to XML
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-dump-xml.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -ConfigDir "src/cf" -Mode Full
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-dump-xml.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -ConfigDir "src/cf" -Mode Full
 ```
 
 | Extra Parameter | Description |
@@ -378,7 +378,7 @@ For `-getChanges` reports or `-configDumpInfoForChanges` delta exports, use the 
 ### 7. Load Configuration from XML
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-load-xml.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -ConfigDir "src/cf" -Mode Full
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-load-xml.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -ConfigDir "src/cf" -Mode Full
 ```
 
 > **Warning**: Full load **replaces the entire configuration**. Request user confirmation.
@@ -412,7 +412,7 @@ Standalone load-only requests finish after loading. In `/update1cbase` / `/deplo
 ### 8. Load Changes from Git
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-load-git.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -ConfigDir "src/cf" -Source All
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-load-git.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -ConfigDir "src/cf" -Source All
 ```
 
 Determines changed configuration files from Git data and performs partial load into the infobase.
@@ -442,7 +442,7 @@ Run `-DryRun` first to inspect the exact scope. Deletions are reported, not skip
 ### 9. Dump Infobase to DT (backup / rollback point)
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-dump-dt.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -OutputFile "C:\backup\base.dt"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-dump-dt.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -OutputFile "C:\backup\base.dt"
 ```
 
 Dumps the **whole infobase** — configuration **plus data**, settings and users. Unlike `db-dump-cf` (configuration only), a `.dt` is a full snapshot: this is the backup / rollback point, not a metadata export.
@@ -458,7 +458,7 @@ Take a DT dump before any irreversible operation: `db-load-dt`, a CF load over a
 ### 10. Load Infobase from DT
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-load-dt.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -InputFile "C:\backup\base.dt"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-load-dt.ps1 -InfoBasePath "C:\Bases\MyDB" -UserName "Admin" -InputFile "C:\backup\base.dt"
 ```
 
 > **Irreversible.** Loading a `.dt` **completely overwrites the infobase** — configuration *and* all data. Whatever is in the base now is lost. `db-update` afterwards is **not** needed: the database configuration is already in sync inside the snapshot.
@@ -487,7 +487,7 @@ If the base is busy (active sessions), the load fails: for a server base pass `-
 ### 11. Extensions in the Infobase (`db-cfe-admin`)
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-cfe-admin.ps1 -Command list -InfoBasePath "C:\Bases\MyDB"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-db-ops/scripts/db-cfe-admin.ps1 -Command list -InfoBasePath "C:\Bases\MyDB"
 ```
 
 The infobase side of extensions: what is connected, checks, connection properties, removal. Extension **sources** are [cfe-manage.md](cfe-manage.md); loading them is `db-load-xml -Extension` / `db-load-cf -Extension`, applying them `db-update -Extension`.
@@ -596,7 +596,7 @@ Within a database update, continue with the applicable checks and `db-update`. I
 1. **Log after every attempt, success or not.** Exit code 0 does not prove success — the platform writes errors like `Неверное свойство объекта метаданных`, `Неизвестное имя типа`, `Ошибка при обновлении конфигурации базы данных` to the log while formally exiting clean. The scripts already close part of that gap: every Designer launch passes `/DumpResult` and turns a non-zero (or missing) batch result into a non-zero script exit, `db-update` fails on known failure lines in its log, and `db-load-xml` / `db-load-git` print them as a warning (exit 1 with `-StrictLog`). Still read the log output the script shows. A diagnostic line = failed attempt — but classify the platform's **success phrases first** (`Ошибок не обнаружено`, `Предупреждений: 0` contain the same word stems), otherwise a clean run reads as a failure. Order and pattern list — `content/rules/designer-batch-checks.md → The success-phrase trap`.
 2. **Terminate a hung / failed Configurator before retrying.** A dead-but-alive Designer process holds the configuration lock, and every next attempt fails with `База данных заблокирована`. Kill only the process this run started (by PID with a timeout); never blanket-kill all `1cv8` processes — the user's own Designer / client sessions may be among them. A lock that survives your process's death is foreign — report it, do not kill further.
 3. **Fix before retry.** Re-running against unchanged sources is forbidden. Fix the logged cause first (source XML/BSL — through this skill's tools plus `verify_xml` / `syntaxcheck`; parameters — in `.dev.env` / flags). After a failed **load**, restart from the load step, not from `db-update` — the half-loaded state is not trustworthy.
-4. **Budget: 3 full attempts.** Then stop and report the last log fragment, the fixes applied between attempts, and the remaining error. A failed update is never reported as done.
+4. **Budget per pass.** Allow one initial attempt and up to `FIX_MAX_RETRIES` retries after a fix. On exhaustion, stop and report the last log fragment, the fixes applied between attempts, and the remaining error. A failed update is never reported as done.
 
 ### Important
 

@@ -18,10 +18,10 @@ Conditional knowledge: call when the task depends on versioned platform behaviou
 | Routed project standard | `standards` | `name="<rule stem>"` (`anti-patterns`, `dev-standards-architecture`); `query=` searches the collection; no args = catalogue — never `docsearch` for a standard |
 | On-disk XML format | `formatspec` | `name=` / `query=` |
 | БСП reusable API | `ssl_search` | `query` (exact symbol or Russian description), `limit=5`, `detail="compact"`; fetch one hit with `doc_id`, `detail="full"` |
-| ITS standard | `its_help` → `fetch_its` | `query` → `id` for **every** document relied on |
+| ITS standard | `its_help` → `fetch_its` | `query` → `id` for **every** document relied on; read on with `offset` = `page.next_offset` while `page.has_more` |
 | Version-specific docs | `search_1c_documentation` | `query`, `version="v8.3.25"`; changes between versions — `diff_1c_documentation_versions` |
 | Typical-configuration docs | `config_help` | `query` |
-| Project help articles | `helpsearch` (code) | `query`, `limit`, `grep` |
+| Project help articles | `helpsearch` (code) | `query`, `limit` |
 
 There is no `corpus` argument on the docs server; `scope` never reaches `standards` / `formatspec`.
 
@@ -41,6 +41,12 @@ There is no `corpus` argument on the docs server; `scope` never reaches `standar
 Before a custom implementation in a specialized domain (cryptography, СЛАУ, data analysis, collaboration system / bots, integration bus / queues, full-text search, regex, archives, geo, background work): `docsearch` by capability, 1–2 reformulations → `docinfo` for every exact name found → `ssl_search` where a БСП solution is plausible. Found and usable → build on it, custom code for glue only. Partial fit → `CONFUSION`. Rejecting a found mechanism needs doc-confirmed incompatibility, stated in the answer.
 
 ## Reading the answers
+
+For a БСП integration, establish the project's library version and execution context (thin client, server, background job, etc.). Match the qualified name and signature in that version of the library. A semantic neighbour is only a lead. Read the matching card's **Доступность** and public interface documentation. When the contract is unclear, inspect the module properties, declaration and call sites in the same release.
+
+Recommend a direct call only when the public contract identifies application code as a caller of the exported method. An export in `ПрограммныйИнтерфейс` can also be a callback invoked by БСП. In that case, tell the application developer which handler to implement and what it supplies to the library. Methods in `СлужебныйПрограммныйИнтерфейс` are internal to БСП.
+
+Check the full region path and the declaration's deprecation note. A public region can contain `УстаревшиеПроцедурыИФункции`. For new code, verify the replacement named by the library against the project's version and execution context before recommending it. For a `ВызовСервера` module, distinguish the initiating client from the server executing the body. If the public contract, caller, version or availability is unclear, state what still needs confirmation. Attribution: [NOTICE](NOTICE.md).
 
 `outcome: "not_found"` on the docs server and `not_found` on SSL are finished answers, not retries; `ambiguous_name` on SSL returns candidates — refine by signature. Documents are paged (`next_cursor`), a first page is not the whole standard. Typed answers map to actions by code — `content/rules/mcp-policy.md → C. Server answers → actions`.
 

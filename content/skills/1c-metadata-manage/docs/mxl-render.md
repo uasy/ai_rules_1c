@@ -25,7 +25,7 @@ The Python peer `mxl-render.py` draws on Linux: it emits SVG and rasterises it w
 ### Command
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-mxl-render/scripts/mxl-render.ps1 -TemplatePath "<path>/Ext/Template.xml"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-mxl-render/scripts/mxl-render.ps1 -TemplatePath "<path>/Ext/Template.xml"
 ```
 
 Then open the PNG the run names (the Read tool shows images).

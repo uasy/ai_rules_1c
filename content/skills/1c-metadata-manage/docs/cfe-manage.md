@@ -9,7 +9,7 @@ Comprehensive extension (CFE) management: create scaffold, borrow objects from c
 Use `init` only for an explicitly requested **new** extension. Existing-extension edits, folder moves, renames, updates and restores retain identifiers and borrowed links; they do not start from a new scaffold. Follow `content/rules/extension-workspace.md → Preserve extension identity`, including investigation of unexpected UUID changes before load/apply.
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-init.ps1 -Name "МоёРасширение"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-init.ps1 -Name "МоёРасширение"
 ```
 
 | Parameter | Description | Default |
@@ -45,7 +45,7 @@ powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/sc
 ## 2. Borrow — Borrow Objects from Configuration
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-borrow.ps1 -ExtensionPath src -ConfigPath <config> -Object "Catalog.Контрагенты"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-borrow.ps1 -ExtensionPath src -ConfigPath <config> -Object "Catalog.Контрагенты"
 ```
 
 | Parameter | Description |
@@ -60,13 +60,14 @@ powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/sc
 
 Pass `ConfigPath` explicitly; to find it, take `EXPORT_PATH` from `.dev.env` (the configuration XML export of the project). Hand the same path to `cfe-validate -ConfigPath` afterwards.
 
-`cfe-borrow.py` is a bounded port of canonical `cfe-borrow.ps1` v1.63: the same seven business switches (the render-only and rebuild modes are internal API switches of `borrow_internal(...)`, not command-line options), the same module map of 22 metadata kinds, and the same rules below. Differences, all deliberate and reported: the act report follows the canon's status semantics (info / optional / applied) rather than its bytes; a newly generated XML file is written in the export style (UTF-8 BOM + CRLF) while an existing file keeps its own BOM and line endings; conflict artifacts and backups are local hardenings. Write I/O is partial by design — no rollback and no crash-atomic transaction for a borrow — and `-Actualize` backs up the XML it rewrites. It is proven by `tools/tests/cfe-borrow-upstream-regression.py` on synthetic fixtures, not by a PowerShell parity run or a live platform. Attribution and the accepted deviations: [`NOTICE.md`](../NOTICE.md).
+`cfe-borrow.py` is a bounded port of canonical `cfe-borrow.ps1` v1.69: the same seven business switches (the render-only and rebuild modes are internal API switches of `borrow_internal(...)`, not command-line options), the same module map of 22 metadata kinds, and the same rules below. Differences, all deliberate and reported: the act report follows the canon's status semantics (info / optional / applied) rather than its bytes; a newly generated XML file is written in the export style (UTF-8 BOM + CRLF) while an existing file keeps its own BOM and line endings; conflict artifacts and backups are local hardenings. Write I/O is partial by design — no rollback and no crash-atomic transaction for a borrow — and `-Actualize` backs up the XML it rewrites. Nested subsystems (`Subsystem.A.Subsystem.B`) are borrowed as a chain; `-Check`/`-Actualize` resolve a renamed level by its link, rename it together with the parent registration and the references, and refuse a duplicate link or a move between parents without touching the tree. It is proven by `tools/tests/cfe-borrow-upstream-regression.py` on synthetic fixtures, not by a PowerShell parity run or a live platform. Attribution and the accepted deviations: [`NOTICE.md`](../NOTICE.md).
 
 `Object` formats (Russian names are accepted too: `Документ`, `ОбщаяФорма` for the type, `Форма`, `Реквизит`, `ТабличнаяЧасть`, `Измерение`, `Ресурс`, `РеквизитАдресации`, `ПризнакУчета` for the kind):
 
 | Format | Borrows |
 |--------|---------|
 | `Type.Name` — `Catalog.X`, `CommonModule.Y`, `Document.Z` | the object, as a shell; every top-level metadata kind |
+| `Subsystem.A.Subsystem.B` (or `Subsystem.A.B` for one level) | a nested subsystem and all its parents, at any depth |
 | `Type.Name.Form.FormName` | a form of the object; the parent object is borrowed first when it is not yet |
 | `CommonForm.Name` | a common form **with its content** — the same rules as an object form (below) |
 | `Type.Name.<Kind>.<Name>` — `Attribute`, `TabularSection`, `Dimension`, `Resource`, `AddressingAttribute`, `AccountingFlag` | one subobject without a form |
@@ -75,6 +76,8 @@ Pass `ConfigPath` explicitly; to find it, take `EXPORT_PATH` from `.dev.env` (th
 Batch: `"Catalog.X ;; CommonModule.Y ;; Document.Z.Attribute.W"`. Every item is parsed and every subobject is looked up in the source **before anything is written**: an unknown type or kind, a kind the object type does not have (a `Dimension` of a document), or a missing subobject refuses the whole call and leaves the extension unchanged.
 
 Creates XML files with `ObjectBelonging=Adopted` and `ExtendedConfigurationObject`, adds to ChildObjects.
+
+A nested subsystem is written as `Subsystems/A/Subsystems/B.xml`; every parent is registered in its own `ChildObjects`. The borrowed subsystem starts with an empty `<Content/>`: add objects with `subsystem-edit add-content`. Re-borrow is idempotent. `-Check` / `-Actualize` also follow renamed nested subsystems by their source UUID, update parent registrations and full `Subsystem.A.Subsystem.B` references in extension XML; moving a subsystem to another parent is refused.
 
 ### Re-borrow keeps the uuid and updates declared properties
 
@@ -89,8 +92,9 @@ One canon limitation is kept in both runtimes: a **renamed tabular-section colum
 ### What the borrowed XML looks like (Configurator, formats 2.20 / 2.21)
 
 - **Extension `ChildObjects`** — a new entry goes after the last object of its kind (as Configurator appends a borrowed object), or by name with `NEW_OBJECT_POSITION=byName` in `.dev.env` (the same key `cf-edit` / `meta-compile` use; `.v8-project.json` `newObjectPosition` is only a fallback). A kind not yet present goes to its canonical place; `Subsystem`, `CommandGroup`, `CommonAttribute` and `Language` are never sorted by name.
-- **Object shells** — every container kind carries `<ChildObjects/>` (catalogs, documents, data processors, reports, document journals, HTTP / web services, subsystems, …; the source object decides), and `InternalInfo` has the full generated-type set of its kind: `Characteristic` for a chart of characteristic types, `ExtDimensionTypes` for a chart of accounts, the calculation-type sets, `RoutePointRef` for a business process, `Manager` for a sequence, filter criterion, settings storage, integration service or WS reference. Properties that standard fields depend on are carried: `Owners` (the owner objects are borrowed too), `InformationRegisterPeriodicity` / `WriteMode`, `LanguageCode` of a language, the `<Type>` of a defined type (with shells of its member objects).
+- **Object shells** — every container kind carries `<ChildObjects/>` (catalogs, documents, data processors, reports, document journals, HTTP / web services, subsystems, …; the source object decides), and `InternalInfo` has the full generated-type set of its kind: `Characteristic` for a chart of characteristic types, `ExtDimensionTypes` for a chart of accounts, the calculation-type sets, `RoutePointRef` for a business process, `Manager` for a sequence, filter criterion, settings storage, integration service or WS reference. Properties that standard fields depend on are carried: `Owners` (the owner objects are borrowed too), `InformationRegisterPeriodicity` / `WriteMode`, `LanguageCode` of a language, the `<Type>` of a defined type (with shells of its member objects). Catalogs also inherit `CodeLength` / `CodeType` / `CodeAllowedLength`, and charts of characteristic types inherit `CodeLength` / `CodeAllowedLength`; these explicit source values are required when the extension adds its own predefined items.
 - **Document** — `Properties` end with an empty `<RegisterRecords/>` (local; the round-trip dump keeps it).
+- **Subsystem** — `Properties` end with an empty `<Content/>`; from format 2.19 `InternalInfo` marks `CommandInterface` as `Extended`. The source content is not copied. `-Actualize` repairs both elements in an older shell; inserted `PropertyState` blocks use the file's existing EOL.
 - **Subobject without a form** — `ExtendedConfigurationObject` is the source subobject's uuid; `<Type>` is the source `<Type>` with its own line layout. A bare `TabularSection.TS` comes with its generated types and **no columns** (add own columns with `meta-edit add-ts-attribute`); `TabularSection.TS.Attribute.A` brings the section with that column. The objects named in the type are borrowed as shells; nothing else cascades; object properties (`Hierarchical`, `CodeLength`, …) are not added. A borrowed tabular section of a chart of characteristic types, accounts or calculation types gets a `[WARN]`: the platform rejects own columns there on the database update (business processes and tasks accept them from 8.3.25). Extension code sees the source attributes without borrowing them; borrow them for a form of the extension (an own form sees only borrowed attributes — «Неверный путь к данным»).
 - **Modules (`-Module`)** — an empty `Ext/<Kind>.bsl`, and from format 2.19 the matching `<xr:PropertyState>` (`<Kind>` / `Extended`) in the object's `InternalInfo`. Below 2.19 the platform drops that element, so it is not written. Both runtimes use the canon's module map of 22 metadata kinds. An **unknown `-Module` name** is refused; a metadata type that has no modules does not acquire one (the requested kind is simply not applicable, and the call is reported).
 - **Form metadata** `Forms/<Form>.xml` (`CommonForms/<Name>.xml` with a `<CommonForm>` root) — from format 2.19 `InternalInfo` carries the `Form` / `Extended` property state (block below). The uuid of an already borrowed form is kept.
@@ -126,7 +130,7 @@ The form's **own** main attribute is copied whole from the source form — `Об
 | `All` | added | all attributes and tabular sections (deep paths as in `Form`), type objects as shells | kept |
 | `Only` | added, without `UseAlways` / `Columns` | none; the main-attribute object is borrowed as a shell when it is not the form's owner (local) | stripped, in the form and in `BaseForm` alike |
 
-With `Form` / `All` the object shell also gets the properties its standard fields need: `Hierarchical`, `CodeLength`, `DescriptionLength`, `CodeType`, `CodeAllowedLength`, `NumberType`, `NumberLength`, `NumberAllowedLength`, and for a chart of accounts `ExtDimensionTypes` / `MaxExtDimensionCount` with the ext-dimension flags. `NumberPeriodicity` is **not** carried: the load passes, but `/UpdateDBCfg` then demands a `<Numerator/>` («отключать контролируемость свойства "Нумератор" недопустимо»). An attribute already in the extension — own or borrowed earlier — is never added twice; a tabular section borrowed earlier without the form gets only the columns the form needs.
+With `Form` / `All` the object shell also gets the properties its standard fields need: `Hierarchical`, `CodeLength`, `DescriptionLength`, `CodeType`, `CodeAllowedLength`, `NumberType`, `NumberLength`, `NumberAllowedLength`, and for a chart of accounts `ExtDimensionTypes` / `MaxExtDimensionCount` with the ext-dimension flags. Missing properties are inserted at their canonical source-property positions, including on a repeated pass or when a second form enriches the same object. `NumberPeriodicity` is **not** carried: the load passes, but `/UpdateDBCfg` then demands a `<Numerator/>` («отключать контролируемость свойства "Нумератор" недопустимо»). An attribute already in the extension — own or borrowed earlier — is never added twice; a tabular section borrowed earlier without the form gets only the columns the form needs.
 
 A **common form** has no owner: with `-BorrowMainAttribute` the object comes from the main attribute's type — `<Kind>Object.X` / `<Kind>RecordManager.X` → `X`; `DynamicList` → the object of its `MainTable`; `ConstantsSet` → the constants the form references (with their types; their type objects as shells); a primitive or unnamed type → only the attribute itself.
 
@@ -141,7 +145,7 @@ For an already borrowed object, preserve its existing identifier and base-object
 Shows what the extension itself modifies: for each borrowed object — module interceptors, own methods, own subobjects and form edits relative to `BaseForm` (`+` added, `~` changed `was→became`, `>` moved); for own objects — their composition.
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-diff.ps1 -ExtensionPath src\cfe\extname
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-diff.ps1 -ExtensionPath src\cfe\extname
 ```
 
 | Parameter | Description | Default |
@@ -165,7 +169,7 @@ Covers every borrowable kind, including `HTTPService`, `WebService`, `XDTOPackag
 Reads the original method **from the source configuration** and generates the `.bsl` interceptor of the borrowed object: correct context directive, full signature, framing preprocessor instructions and regions. For `ModificationAndControl` it copies the whole original body. Creates the module file, appends to an existing one, or re-syncs an already intercepted method.
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-patch-method.ps1 -ExtensionPath src\cfe\ИмяРасширения -ConfigPath src\cf -ModulePath "Catalog.Контрагенты.ObjectModule" -MethodName "ПриЗаписи" -InterceptorType Before
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-patch-method.ps1 -ExtensionPath src\cfe\ИмяРасширения -ConfigPath src\cf -ModulePath "Catalog.Контрагенты.ObjectModule" -MethodName "ПриЗаписи" -InterceptorType Before
 ```
 
 | Parameter | Description | Default |
@@ -229,6 +233,8 @@ When the vendor changes the original, an `&ИзменениеИКонтроль`
 
 Narrow the scope with `-ModulePath` (one module) or `-ModulePath` + `-MethodName` (one method).
 
+Before `-Actualize`, review each drifted method against **three inputs**: the previous vendor version, the new vendor version and the existing extension. The previous vendor text separates customer edits from the old original; the new vendor text shows what the supplier changed; the extension identifies the customer behavior to preserve. For every disputed operation, record the vendor change, the customer-owned behavior and the decision required from the developer. `-Actualize` and an LLM may propose a merge, but neither may silently choose the business priority. A syntactically valid candidate is not accepted until every customer operation is explicitly preserved, changed or removed by a recorded decision.
+
 `[АКТУАЛЕН]` follows the platform's own comparison rule (measured on 8.3.24 / 8.3.27): every line is trimmed and blank lines are ignored, everything else is compared byte for byte and **case-sensitively** — whitespace between tokens, string literals and comments count. A changed parameter list of the original is drift too. A marker line may carry a trailing comment (`#Вставка // ТЗ-142`); `-Actualize` writes the marker lines back as they were, comment included. `CommonForm.X` modules are covered like any other.
 
 | Status | Meaning |
@@ -237,6 +243,96 @@ Narrow the scope with `-ModulePath` (one module) or `-ModulePath` + `-MethodName
 | `[АКТУАЛИЗИРОВАН]` | Body updated against the new original, edits preserved |
 | `[АКТУАЛИЗИРОВАН-ЧАСТИЧНО]` | Some edits could not be placed (anchor changed). They are **not lost** — marked `// [РЕСИНК-КОНФЛИКТ]` in the module; the output gives the merge workspace path (start at `index.md`, then each `conflict.md`, place the blocks manually) |
 | `[ПЕРЕНЕСЕНО В ОСНОВНУЮ]` | The edit is already in the new original (vendor adopted it) — removed from the body as obsolete. If that happens to every edit of a method, the interceptor can be deleted. Does not fail `-Check` |
+
+#### Worked example — three versions and a semantic conflict
+
+**Synthetic example.** The following module, methods and helpers are invented for this document. In vendor 1.0, `ОбщийМодуль.ЦенообразованиеСервер` limits the result of `РассчитатьСкидкуПокупателя` to `15`. Extension `Расш1` replaces that cap with the customer's contract cap and cancels the discount for overdue debt. Vendor 2.0 adds a loyalty component after the original cap.
+
+Old typical version:
+
+```bsl
+Функция РассчитатьСкидкуПокупателя(Покупатель, СуммаЗаказа, Дата) Экспорт
+
+	СкидкаПоШкале = СкидкаПоШкалеПродаж(Покупатель, СуммаЗаказа, Дата);
+	СкидкаДоговорная = СкидкаПоДоговору(Покупатель, Дата);
+	Скидка = Макс(СкидкаПоШкале, СкидкаДоговорная);
+
+	Если Скидка > 15 Тогда
+		Скидка = 15;
+	КонецЕсли;
+
+	Возврат Скидка;
+
+КонецФункции
+```
+
+New typical version:
+
+```bsl
+Функция РассчитатьСкидкуПокупателя(Покупатель, СуммаЗаказа, Дата) Экспорт
+
+	СкидкаПоШкале = СкидкаПоШкалеПродаж(Покупатель, СуммаЗаказа, Дата);
+	СкидкаДоговорная = СкидкаПоДоговору(Покупатель, Дата);
+	Скидка = Макс(СкидкаПоШкале, СкидкаДоговорная);
+
+	Если Скидка > 15 Тогда
+		Скидка = 15;
+	КонецЕсли;
+
+	Скидка = Скидка + СкидкаПоПрограммеЛояльности(Покупатель, СуммаЗаказа, Дата);
+
+	Возврат Скидка;
+
+КонецФункции
+```
+
+Existing extension, controlled against the old typical version:
+
+```bsl
+&ИзменениеИКонтроль("РассчитатьСкидкуПокупателя")
+Функция Расш1_РассчитатьСкидкуПокупателя(Покупатель, СуммаЗаказа, Дата)
+
+	СкидкаПоШкале = СкидкаПоШкалеПродаж(Покупатель, СуммаЗаказа, Дата);
+	СкидкаДоговорная = СкидкаПоДоговору(Покупатель, Дата);
+	Скидка = Макс(СкидкаПоШкале, СкидкаДоговорная);
+
+#Удаление
+	Если Скидка > 15 Тогда
+		Скидка = 15;
+	КонецЕсли;
+#КонецУдаления
+#Вставка
+	// Договор может задавать собственный предел скидки вместо типового.
+	ПределПоДоговору = ПределСкидкиПоДоговору(Покупатель, Дата);
+	Если ПределПоДоговору <> Неопределено Тогда
+		Если Скидка > ПределПоДоговору Тогда
+			Скидка = ПределПоДоговору;
+		КонецЕсли;
+	ИначеЕсли Скидка > 15 Тогда
+		Скидка = 15;
+	КонецЕсли;
+#КонецВставки
+
+#Вставка
+	// Покупателям с просроченной задолженностью скидка не предоставляется.
+	Если ЗадолженностьПросрочена(Покупатель, Дата) Тогда
+		Скидка = 0;
+	КонецЕсли;
+#КонецВставки
+
+	Возврат Скидка;
+
+КонецФункции
+```
+
+`-Check` reports drift against vendor 2.0. `-Actualize` can place both customer blocks before the new loyalty line and still return `[АКТУАЛИЗИРОВАН]`. That is only a textual placement: the final amount can now exceed the contract cap, and zeroing for overdue debt can be followed by a nonzero loyalty component. Record every disputed operation before accepting the result:
+
+| Operation | What the vendor changed | What belongs to the customer | Decision required from the developer |
+|---|---|---|---|
+| Contract cap | Added the loyalty component after the vendor's fixed cap | Replace the fixed cap with `ПределСкидкиПоДоговору(...)` | With the business owner, choose whether the contract caps the total or only the pre-loyalty amount, or whether the customer rule is retired; implement and record the chosen scope |
+| Overdue-debt zeroing | The new component is added where the extension previously returned zero | Set the result to zero when `ЗадолженностьПросрочена(...)` | With the business owner, choose whether zeroing covers the loyalty component, or whether the customer rule is retired; implement and record the chosen scope |
+
+Do not infer either answer from syntax or a clean `-Actualize`. After the decision, edit the interceptor, rerun `-Check` and the applicable validation and platform checks, and link the recorded business decision to the verified candidate. Technique source: [the 1C Extension Auditor author's analysis](https://habr.com/ru/articles/1115240/); the example above is original.
 
 **Prerequisite**: Object must be borrowed first (`cfe-borrow`); the source configuration must be reachable via `-ConfigPath`.
 
@@ -248,10 +344,10 @@ Checks whether extension edits are already present in the main configuration (`-
 
 ```powershell
 # Check what is transferred and what remains
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-transfer.ps1 -ExtensionPath src\cfe\extname -ConfigPath src\cf -Mode check
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-transfer.ps1 -ExtensionPath src\cfe\extname -ConfigPath src\cf -Mode check
 
 # Transfer remaining edits into the configuration dump (always save report outside dump)
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-transfer.ps1 -ExtensionPath src\cfe\extname -ConfigPath src\cf -Mode transfer -OutFile transfer-report.txt
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-transfer.ps1 -ExtensionPath src\cfe\extname -ConfigPath src\cf -Mode transfer -OutFile transfer-report.txt
 ```
 
 | Parameter | Description | Default |
@@ -280,7 +376,7 @@ powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/sc
 ## 6. Validate — Check Extension Correctness
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-validate.ps1 -ExtensionPath src\cfe\ИмяРасширения -ConfigPath src\cf
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-validate.ps1 -ExtensionPath src\cfe\ИмяРасширения -ConfigPath src\cf
 ```
 
 | Parameter | Description | Default |
@@ -293,7 +389,7 @@ powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/sc
 
 **Always pass `-ConfigPath` when the source sources are reachable.** Without it check 18 is skipped with an `[INFO]` line, and an extension that the platform will load but not apply (wrong UUID link, a name differing only in case, another default language) passes validation.
 
-### Checks (19 steps)
+### Checks (21 steps)
 
 | # | Check | Severity |
 |---|-------|----------|
@@ -316,6 +412,8 @@ powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/sc
 | 17 | Format version: an object's parts (descriptor, `Form.xml`, `BaseForm`) stamped differently — ERROR, the platform refuses the load; a part differing from the extension's version — WARN | ERROR/WARN |
 | 18 | With `-ConfigPath`: the default language matches the source; every borrowed object and subobject exists in the source with the same name case and the same UUID (`ExtendedConfigurationObject`); a zero UUID — WARN; an own subobject named like an unborrowed source subobject — ERROR | ERROR/WARN |
 | 19 | References to objects that are not in the extension. A **type** (attribute, column, constant, dimension, command parameter, form attribute, borrowed defined-type content) — WARN: below 8.3.25 «Неизвестное имя типа», from 8.3.25 allowed. An **object reference** (owners, register records, input on basis, journal, subsystem content, chart of accounts of a register, …) — ERROR: from 8.3.25 it loads, but the link is empty at run time. Role rights on such an object — ERROR, the platform drops them. The type of an own defined type, a subscription source, ext-dimension types, a borrowed defined type with such content in an own object — ERROR, the extension never loads | ERROR/WARN |
+| 20 | A borrowed document with overridden numbering properties declares `Numerator` with the source value | ERROR |
+| 21 | From format 2.19, a borrowed catalog or chart of characteristic types with `Ext/Predefined.xml` has `PropertyState Predefined=Extended`, the explicit source code properties, and `ExtensionState` on every item (missing item state — WARN) | ERROR/WARN |
 
 Exit code: 0 = OK, 1 = errors.
 

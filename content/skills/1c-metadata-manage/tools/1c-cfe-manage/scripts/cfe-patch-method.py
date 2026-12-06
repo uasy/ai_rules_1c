@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# cfe-patch-method v2.16 — Source-aware method interceptor for 1C extension (CFE)
-# Python port of cfe-patch-method.ps1 v2.16: bilingual BSL, CommonForm modules,
+# cfe-patch-method v2.17 — Source-aware method interceptor for 1C extension (CFE)
+# Python port of cfe-patch-method.ps1 v2.17: bilingual BSL, CommonForm modules,
 # generation and the -Check / -Actualize resync of controlled methods, including
 # the control-key/parameter-count drift rules, in-place absorption and the
 # <xr:PropertyState> flag of a created module file.
@@ -1057,11 +1057,18 @@ def detect_format_version(directory):
     return "2.17"
 
 
-def build_property_state_xml(property_name, indent):
-    return (f"{indent}<xr:PropertyState>\r\n"
-            f"{indent}\t<xr:Property>{property_name}</xr:Property>\r\n"
-            f"{indent}\t<xr:State>Extended</xr:State>\r\n"
-            f"{indent}</xr:PropertyState>")
+def build_property_state_xml(property_name, indent, nl="\r\n"):
+    """PropertyState block joined with the target file's own EOL (upstream v2.17).
+
+    Building it with a fixed CRLF inserted mixed line endings into an LF dump.
+    """
+    lines = (
+        f"{indent}<xr:PropertyState>",
+        f"{indent}\t<xr:Property>{property_name}</xr:Property>",
+        f"{indent}\t<xr:State>Extended</xr:State>",
+        f"{indent}</xr:PropertyState>",
+    )
+    return nl.join(lines)
 
 
 def set_property_state_flag(obj_file, property_name, format_version):
@@ -1069,7 +1076,9 @@ def set_property_state_flag(obj_file, property_name, format_version):
         return
     if not os.path.isfile(obj_file):
         return
-    with open(obj_file, encoding="utf-8-sig", errors="replace") as fh:
+    # newline="" keeps the file's own EOL: with universal newlines the CRLF was
+    # translated away on read, so the block EOL and a byte-identical rewrite were lost.
+    with open(obj_file, encoding="utf-8-sig", errors="replace", newline="") as fh:
         text = fh.read()
     nl = "\r\n" if "\r\n" in text else "\n"
 
@@ -1083,7 +1092,7 @@ def set_property_state_flag(obj_file, property_name, format_version):
     opening = re.search(r"([ \t]*)<InternalInfo>(.*?)</InternalInfo>", text, re.S)
     if empty and (not opening or empty.start() < opening.start()):
         ind = empty.group(1)
-        block = build_property_state_xml(property_name, ind + "\t")
+        block = build_property_state_xml(property_name, ind + "\t", nl)
         replacement = f"{ind}<InternalInfo>{nl}{block}{nl}{ind}</InternalInfo>"
         text = text[:empty.start()] + replacement + text[empty.end():]
     elif opening:
@@ -1091,7 +1100,7 @@ def set_property_state_flag(obj_file, property_name, format_version):
                      opening.group(2) or ""):
             return
         ind = opening.group(1)
-        block = build_property_state_xml(property_name, ind + "\t")
+        block = build_property_state_xml(property_name, ind + "\t", nl)
         close_at = opening.end() - len("</InternalInfo>") - len(ind)
         text = text[:close_at] + block + nl + text[close_at:]
     else:

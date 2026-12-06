@@ -9,6 +9,10 @@ and travels with every copy of this skill, including installed ones
 
 - Upstream: <https://github.com/Nikolay-Shirokov/cc-1c-skills>
 - Pinned commit: `29a3a9e46c6ecaa6d2d2baf4c00b8a7dc511a89e` (2026-11-26)
+- PowerShell `skd-compile` script only: [`8c30363`](https://github.com/Nikolay-Shirokov/cc-1c-skills/commit/8c303630d5d08685e03a5b961bf137cae082ada3) (2026-11-29). Use this revision as the next merge base for this script.
+- PowerShell `role-compile` and `role-edit` scripts only: [`44e9bbd`](https://github.com/Nikolay-Shirokov/cc-1c-skills/commit/44e9bbddda00dbb2e965a6a770221a50332c43cd) (2026-11-29). Use this revision as the next merge base for these two scripts.
+- PowerShell `cfe-patch-method` and `subsystem-edit` scripts only: [`8656a98`](https://github.com/Nikolay-Shirokov/cc-1c-skills/commit/8656a9885c5d7739b69c8016a48664194ffeab5b) (2026-11-30). Use this revision as the next merge base for these two scripts.
+- PowerShell `cfe-borrow`, `cfe-validate`, `meta-edit` and `skd-edit`, plus Python `meta-edit`, only: [`168f10a`](https://github.com/Nikolay-Shirokov/cc-1c-skills/commit/168f10af75647d7832998384e876196c007643b5) (2026-12-02). Use this revision as the next merge base for these five files.
 - Licence: MIT
 
 Vendored under `tools/`, with local modifications documented in each file's
@@ -258,7 +262,7 @@ recursively, under `Commands/` and in the root `Ext/`, and ends with the files n
 interpreted (`[UNCLASSIFIED]`). Mode B is unchanged apart from the module search. Pinned by
 `tools/tests/extension-tools-regression.py` in the ruleset source.
 
-`tools/1c-cfe-manage/scripts/cfe-borrow.py` (canonical `cfe-borrow.ps1` v1.63) is a bounded
+`tools/1c-cfe-manage/scripts/cfe-borrow.py` (canonical `cfe-borrow.ps1` v1.69) is a bounded
 functional port: its functional branches are mapped to canonical ranges and covered by
 `tools/tests/cfe-borrow-upstream-regression.py` (synthetic fixtures only — no PowerShell host,
 no 1C platform, no network), so the attribution above applies and no platform-verified parity is
@@ -279,7 +283,12 @@ not resolved by uuid (the canon dedupes column links by name), so a source colum
 duplicate column link; adding an alias-based identity policy is a product decision that was
 deliberately not taken. Linked renames keep source and extension identity, and a borrowed form is
 copied as is — its `<BaseForm>` and the form are combined by the platform at runtime, never merged
-here.
+here. Nested subsystems (`Subsystem.A.Subsystem.B`) are borrowed as a chain and actualized by
+identity: a renamed level is renamed in the extension together with its parent registration and the
+references to it, a name swap goes through a temporary name, and a duplicate link or a move between
+parents is refused without touching the tree. The port validates the source descriptor of every chain
+level before the first write (the canon checks the file's presence only) — the batch promise "a bad
+item leaves the extension untouched" is kept, and no global transaction is introduced.
 
 `tools/1c-db-ops/scripts/db-run.py` (upstream v1.7) adds three flags its `.ps1` peer does not have,
 listed under `Deviation` in its header: `-Out` (startup errors of a batch run are written only there),

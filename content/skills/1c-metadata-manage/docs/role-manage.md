@@ -17,7 +17,7 @@ Never re-compile an existing role: `role-compile` issues a new UUID and rewrites
 Creates `Roles/<Name>.xml` and `Roles/<Name>/Ext/Rights.xml` from a JSON description and registers `<Role>` in `Configuration.xml`. The full JSON DSL (Russian, upstream original) is [`dsl-reference.md`](../tools/1c-role-compile/dsl-reference.md).
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-role-compile/scripts/role-compile.ps1 -JsonPath "<role.json>" -OutputDir "<src-root-or-Roles>"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-role-compile/scripts/role-compile.ps1 -JsonPath "<role.json>" -OutputDir "<src-root-or-Roles>"
 ```
 
 | Parameter | Description |
@@ -46,7 +46,7 @@ The new `<Role>` entry goes into `<ChildObjects>` by `.dev.env` `NEW_OBJECT_POSI
 
 - Optional root keys: `comment` (`""`), `setForNewObjects` (`false`), `setForAttributesByDefault` (`true`), `independentRightsOfChildObjects` (`false`). `rights` is accepted as a synonym of `objects`.
 - Shorthand: `"Type.Name: @preset"` or `"Type.Name: Right1, Right2"`. Object form: `preset` (without `@`) + `rights` (dict `{"Right": true/false}` or array) + `rls` (`{"Right": "condition"}`).
-- Russian type and right names are accepted (`Справочник.Контрагенты: Чтение`); the canonical form is English.
+- Russian type and right names are accepted (`Справочник.Контрагенты: Чтение`); the canonical form is English. Russian and English aliases are case-insensitive and are written in canonical English case (`catalog` / `read` → `Catalog` / `Read`). In an object path only type positions are translated, so a name that coincides with a type alias stays unchanged.
 - RLS: a template reference starts with `#` (`#ForObject("")`); `&` is escaped automatically.
 - **Condition or template body from a file:** write `@path` as the value — `"rls": {"Read": "@condition.txt"}`, `"condition": "@template.txt"`. A relative path is looked up next to the JSON file, then in the current directory.
 - Attributes, tabular sections, dimensions and resources inherit the rights of their object — give them a denial (`"rights": {"View": false}`) to close what they inherit.
@@ -80,8 +80,8 @@ Every problem in the description is collected and reported at once, then the run
 Changes rights, RLS, templates, flags, synonym or comment of an existing role in place: the UUID, the other rights, RLS and templates are kept, the file's BOM / EOL style is preserved.
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-role-edit/scripts/role-edit.ps1 -RolePath "<role>" -Operation <op> -Value "<value>"
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-role-edit/scripts/role-edit.ps1 -RolePath "<role>" -DefinitionFile "<ops.json>"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-role-edit/scripts/role-edit.ps1 -RolePath "<role>" -Operation <op> -Value "<value>"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-role-edit/scripts/role-edit.ps1 -RolePath "<role>" -DefinitionFile "<ops.json>"
 ```
 
 | Parameter | Description |
@@ -126,7 +126,7 @@ Operations are applied in the order given.
 Parses a role's `Rights.xml` and outputs a compact summary: objects grouped by type, showing only allowed rights. Compression: thousands of XML lines → 50–150 lines of text.
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-role-info/scripts/role-info.ps1 -RightsPath <path> -OutFile <output.txt>
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-role-info/scripts/role-info.ps1 -RightsPath <path> -OutFile <output.txt>
 ```
 
 | Parameter | Required | Description |
@@ -173,7 +173,7 @@ Total: 138 allowed, 18 denied
 Checks a role's `Rights.xml`: XML format, namespace, global flags, object types, right names, nested kinds, RLS, templates, and — when `Roles/<RoleName>.xml` is found next to it (located from the `Rights.xml` path, there is no parameter for it) — the role metadata, the format version and the registration in `Configuration.xml`.
 
 ```powershell
-powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-role-validate/scripts/role-validate.ps1 -RightsPath <path> [-OutFile <output.txt>] [-Detailed] [-MaxErrors <n>]
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-role-validate/scripts/role-validate.ps1 -RightsPath <path> [-OutFile <output.txt>] [-Detailed] [-MaxErrors <n>]
 ```
 
 | Parameter | Required | Description |
@@ -311,7 +311,7 @@ Roles/
 1c-role-info -RightsPath <src>/Roles/<Name>/Ext/Rights.xml  — analyze before / after a change
 ```
 
-MCP evidence set (`content/rules/tooling-playbooks.md`): `get_xsd_schema` / `verify_xml` with `object_type="Роль"`.
+MCP evidence set (`content/rules/tooling-playbooks.md`): `get_xsd_schema` / `verify_xml` with `object_type="Роль"` for the role descriptor and `"ПраваРоли"` for `Ext/Rights.xml`.
 
 ---
 

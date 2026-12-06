@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# subsystem-compile v1.39 — Create 1C subsystem from JSON definition
+# subsystem-compile v1.40 — Create 1C subsystem from JSON definition
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
-# Synced with subsystem-compile.ps1 v1.39 (upstream 4a8f523): lenient DSL booleans,
+# Synced with subsystem-compile.ps1 v1.40 (upstream 7e66636): lenient DSL booleans,
 #        BOM/UTF-16/strict-UTF-8 JSON input with one-line diagnostics, element-text escaping
 #        (quotes stay raw), the Bot content type, the external object root in the format
 #        lookup, the xmlns:pal namespace of format 2.21, canonical registration of the new
@@ -11,6 +11,8 @@
 # Local: keeps the target file's line endings and adds no "&#13;" when it rewrites an
 #        existing XML file (tools/_shared/xml_eol.py); the validator is the sibling
 #        subsystem-validate.py, not the upstream ../../subsystem-validate path.
+# Upstream v1.40 changes only the nested PowerShell launch (`-ExecutionPolicy Bypass`);
+#        this peer calls the sibling .py validator directly, so its behaviour is unchanged.
 import argparse
 import json
 import os

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-# meta-compile v1.130 — Compile 1C metadata object from JSON (Python port)
+# meta-compile v1.133 — Compile 1C metadata object from JSON (Python port)
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
-# Synced with the vendored meta-compile.ps1 v1.130 (upstream 4a8f523): JSON input
+# Synced with the vendored meta-compile.ps1 v1.133 (upstream 7e66636): the `modules`
+# key (false skips the four empty module stubs) and the `schedule` key of a
+# ScheduledJob (validated before any write, written to Ext/Schedule.xml), plus JSON input
 # encodings, the -Force refusal, DSL booleans/enums, the type system, standard
 # attributes, formats 2.18/2.21, external data sources (source/tables/functions),
 # FilterCriterion/SettingsStorage commands and the canonical CRLF writer.
@@ -16,6 +18,7 @@
 # field type or function expression) leaves no partial tree.
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -189,6 +192,105 @@ def get_dsl_bool(obj, keys, default):
         if key in obj:
             return convert_to_dsl_bool(obj[key], key, default)
     return default
+
+SCHEDULE_KEYS = ('beginTime', 'endTime', 'completionTime', 'beginDate', 'endDate',
+                 'daysRepeatPeriod', 'weeksPeriod', 'repeatPeriodInDay', 'repeatPause',
+                 'completionInterval', 'dayInMonth', 'weekDayInMonth', 'weekDays', 'months')
+SCHEDULE_INTS = (('daysRepeatPeriod', 1, 0, 1000000), ('weeksPeriod', 1, 0, 1000000),
+                 ('repeatPeriodInDay', 0, 0, 86400), ('repeatPause', 0, 0, 86400),
+                 ('completionInterval', 0, 0, 86400), ('dayInMonth', 0, 0, 31),
+                 ('weekDayInMonth', 0, 0, 5))
+
+
+def _schedule_fail(message):
+    print(f'[ERROR] schedule: {message}', file=sys.stderr)
+    sys.exit(1)
+
+
+def _is_schedule_int(value):
+    """Integer as the canon accepts it: a JSON number or a raw digit string.
+
+    The canon matches the raw value against a digit-string pattern and never trims,
+    so `" 1 "` is refused; the port keeps the same no-trim rule. Narrow known
+    difference: .NET's digit class is Unicode-wide while this check is ASCII
+    `[0-9]`; the canon's later integer conversion is ASCII-only in practice, so no
+    broader rule is invented here.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, str) and re.fullmatch(r'[0-9]+', value) is not None
+
+
+def get_schedule_params(sched):
+    """Validate the `schedule` key exactly as the canonical .ps1 does (v1.132).
+
+    Parsed and checked BEFORE any write: a bad key or value is `[ERROR] schedule: …`
+    on stderr, exit 1, no files. Detailed daily schedules (ent:DetailedDailySchedules)
+    are not supported by the canon either.
+    """
+    if not isinstance(sched, dict):
+        _schedule_fail('expected an object, e.g. {"beginTime": "08:15", "weekDays": [1,2,3,4,5]}')
+    given = {}
+    for name in sched:
+        if name not in SCHEDULE_KEYS:
+            _schedule_fail(f"unknown key '{name}'. Valid: {', '.join(SCHEDULE_KEYS)}")
+        given[name] = sched[name]
+
+    params = {}
+    for key in ('beginTime', 'endTime', 'completionTime'):
+        raw = given.get(key)
+        value = '00:00:00' if raw is None else str(raw).strip()
+        if re.fullmatch(r'\d{1,2}:\d{2}', value):
+            value = value + ':00'
+        m = re.fullmatch(r'(\d{1,2}):(\d{2}):(\d{2})', value)
+        if (m is None or int(m.group(1)) > 23 or int(m.group(2)) > 59
+                or int(m.group(3)) > 59):
+            _schedule_fail(f'{key} = "{raw}": expected HH:MM:SS (or HH:MM), 00:00:00..23:59:59')
+        params[key] = f'{int(m.group(1)):02d}:{m.group(2)}:{m.group(3)}'
+
+    for key in ('beginDate', 'endDate'):
+        raw = given.get(key)
+        value = '0001-01-01' if raw is None else str(raw).strip()
+        ok = re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) is not None
+        if ok:
+            try:
+                datetime.datetime.strptime(value, '%Y-%m-%d')
+            except ValueError:
+                ok = False
+        if not ok:
+            _schedule_fail(f'{key} = "{raw}": expected a date YYYY-MM-DD')
+        params[key] = value
+
+    for key, default, low, high in SCHEDULE_INTS:
+        raw = given.get(key)
+        value = default
+        if raw is not None:
+            if not _is_schedule_int(raw):
+                _schedule_fail(f'{key} = {raw}: expected an integer {low}..{high}')
+            value = int(raw)
+            if value < low or value > high:
+                _schedule_fail(f'{key} = {value}: expected an integer {low}..{high}')
+        params[key] = str(value)
+
+    for key, high in (('weekDays', 7), ('months', 12)):
+        raw = given.get(key)
+        if raw is None:
+            params[key] = ' '.join(str(i) for i in range(1, high + 1))
+            continue
+        values = raw if isinstance(raw, list) else [raw]
+        numbers = []
+        for element in values:
+            if not _is_schedule_int(element):
+                _schedule_fail(f'{key} contains "{element}": expected integers 1..{high}')
+            number = int(element)
+            if number < 1 or number > high:
+                _schedule_fail(f'{key} contains "{element}": expected integers 1..{high}')
+            numbers.append(number)
+        params[key] = ' '.join(str(n) for n in sorted(set(numbers)))
+    return params
+
 
 # ---------------------------------------------------------------------------
 # XML builder (lines list)
@@ -855,6 +957,18 @@ obj_name = str(defn['name'])
 meta_dsl.ctx.esc_xml = esc_xml
 meta_dsl.ctx.obj_type = obj_type
 meta_dsl.ctx.obj_name = obj_name
+
+# `modules` (default true) and `schedule` are read BEFORE the first write, exactly as the
+# canonical .ps1 does: `modules: false` skips the four empty module stubs (a report on a
+# DCS with no code); a bad `schedule` key or value is a refusal with no files written.
+create_object_modules = get_dsl_bool(defn, ['modules'], True)
+schedule_params = None
+if isinstance(defn, dict) and defn.get('schedule') is not None:
+    if obj_type != 'ScheduledJob':
+        print(f'[ERROR] schedule is only valid for type ScheduledJob (got {obj_type})',
+              file=sys.stderr)
+        sys.exit(1)
+    schedule_params = get_schedule_params(defn['schedule'])
 
 # Auto-synonym
 synonym = str(defn['synonym']) if defn.get('synonym') else split_camel_case(obj_name)
@@ -5699,28 +5813,28 @@ def build_predefined_calc_type_xml(items):
 def ensure_ext_dir():
     os.makedirs(ext_dir, exist_ok=True)
 
-if obj_type in types_with_object_module:
+if create_object_modules and obj_type in types_with_object_module:
     module_path = os.path.join(ext_dir, 'ObjectModule.bsl')
     if not os.path.isfile(module_path):
         ensure_ext_dir()
         write_utf8_bom(module_path, '')
         modules_created.append(module_path)
 
-if obj_type in types_with_manager_module:
+if create_object_modules and obj_type in types_with_manager_module:
     module_path = os.path.join(ext_dir, 'ManagerModule.bsl')
     if not os.path.isfile(module_path):
         ensure_ext_dir()
         write_utf8_bom(module_path, '')
         modules_created.append(module_path)
 
-if obj_type in types_with_value_manager_module:
+if create_object_modules and obj_type in types_with_value_manager_module:
     module_path = os.path.join(ext_dir, 'ValueManagerModule.bsl')
     if not os.path.isfile(module_path):
         ensure_ext_dir()
         write_utf8_bom(module_path, '')
         modules_created.append(module_path)
 
-if obj_type in types_with_record_set_module:
+if create_object_modules and obj_type in types_with_record_set_module:
     module_path = os.path.join(ext_dir, 'RecordSetModule.bsl')
     if not os.path.isfile(module_path):
         ensure_ext_dir()
@@ -5785,6 +5899,39 @@ if obj_type == 'BusinessProcess':
         flowchart_xml = f'<?xml version="1.0" encoding="UTF-8"?>\r\n<Flowchart xmlns="http://v8.1c.ru/8.3/MDClasses" version="{format_version}"/>\r\n'
         write_utf8_bom(flowchart_path, flowchart_xml)
         modules_created.append(flowchart_path)
+
+# --- ScheduledJob schedule (Ext/Schedule.xml) — only with the `schedule` key; the
+# --- parameters were validated above, before any write.
+if obj_type == 'ScheduledJob' and schedule_params:
+    sp = schedule_params
+    ensure_ext_dir()
+    sched_path = os.path.join(ext_dir, 'Schedule.xml')
+    sched_ns = ('xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" '
+                'xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" '
+                'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+                'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"')
+    sched_attrs = ' '.join([
+        f'BeginDate="{sp["beginDate"]}"', f'EndDate="{sp["endDate"]}"',
+        f'BeginTime="{sp["beginTime"]}"', f'EndTime="{sp["endTime"]}"',
+        f'CompletionTime="{sp["completionTime"]}"',
+        f'CompletionInterval="{sp["completionInterval"]}"',
+        f'RepeatPeriodInDay="{sp["repeatPeriodInDay"]}"',
+        f'RepeatPause="{sp["repeatPause"]}"',
+        f'WeekDayInMonth="{sp["weekDayInMonth"]}"', f'DayInMonth="{sp["dayInMonth"]}"',
+        f'WeeksPeriod="{sp["weeksPeriod"]}"',
+        f'DaysRepeatPeriod="{sp["daysRepeatPeriod"]}"',
+    ])
+    sched_parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>\r\n',
+        f'<JobSchedule {sched_ns} version="{format_version}">\r\n',
+        f'\t<Schedule {sched_attrs}>\r\n',
+    ]
+    for tag, value in (('WeekDays', sp['weekDays']), ('Months', sp['months'])):
+        sched_parts.append(f'\t\t<ent:{tag}>{value}</ent:{tag}>\r\n' if value
+                           else f'\t\t<ent:{tag}/>\r\n')
+    sched_parts.append('\t</Schedule>\r\n</JobSchedule>\r\n')
+    write_utf8_bom(sched_path, ''.join(sched_parts))
+    modules_created.append(sched_path)
 
 # --- Predefined data (Ext/Predefined.xml). The root element depends on the
 # --- object kind; an absent or empty `predefined` key writes no file at all.

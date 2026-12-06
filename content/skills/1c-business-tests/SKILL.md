@@ -1,6 +1,6 @@
 ---
 name: 1c-business-tests
-description: "Create, maintain and run reusable tests of 1C business logic using the project's verified framework or runner. Optional: the model chooses when persistent regression coverage adds value beyond a focused result check."
+description: "Create, maintain and run reusable tests of 1C business logic using the project's verified framework or runner."
 argument-hint: "<business behavior, regression or existing test>"
 ---
 

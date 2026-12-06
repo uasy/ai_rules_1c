@@ -249,6 +249,64 @@ def test_check15(work):
         FAILURES.append(f"check15: expected exit 1, got {rc}")
 
 
+def predefined_objects(state="Extended", code_props=True, item_state=True):
+    """Borrowed Catalog with Ext/Predefined.xml (check 21 material)."""
+    internal = generated(CATALOG_TYPES)
+    if state:
+        internal = internal[:-len("</InternalInfo>")] + (
+            "<xr:PropertyState><xr:Property>Predefined</xr:Property>"
+            f"<xr:State>{state}</xr:State></xr:PropertyState></InternalInfo>")
+    props = "<CodeLength>9</CodeLength>"
+    if code_props:
+        props += "<CodeType>String</CodeType>"
+    props += "<CodeAllowedLength>Variable</CodeAllowedLength>"
+    item = '<Item id="1"><Name>Первый</Name>'
+    if item_state:
+        item += "<ExtensionState>Native</ExtensionState>"
+    item += "</Item>"
+    return {
+        "Catalogs/Кат.xml": catalog("Кат", "33333333-3333-4333-8333-333333333300",
+                                    internal=internal, props=props),
+        "Catalogs/Кат/Ext/Predefined.xml": (
+            HEAD + '<PredefinedData xsi:type="CatalogPredefinedItems">' + item +
+            "</PredefinedData>\n" + TAIL),
+    }
+
+
+def test_check21(work):
+    """v1.39: borrowed predefined — Extended state, code properties, item state."""
+    ok_objects = predefined_objects()
+    root = base_tree(work, "c21-ok", "<Catalog>Кат</Catalog>", ok_objects)
+    rc, out = validate(root)
+    expect("check21 ok", out, present=["21. Borrowed predefined: Predefined=Extended"],
+           absent=["[ERROR] 21.", "[WARN]  21."])
+
+    missing_state = base_tree(work, "c21-state", "<Catalog>Кат</Catalog>",
+                              predefined_objects(state=""))
+    rc, out = validate(missing_state)
+    expect("check21 state", out, present=[
+        "21. Catalog.Кат: Ext/Predefined.xml is present, but <xr:PropertyState> "
+        "for Predefined is (missing)"])
+
+    wrong_state = base_tree(work, "c21-absent", "<Catalog>Кат</Catalog>",
+                            predefined_objects(state="Absent"))
+    rc, out = validate(wrong_state)
+    expect("check21 state value", out, present=["for Predefined is Absent (expected Extended)"],
+           absent=["21. Borrowed predefined"])
+
+    no_code = base_tree(work, "c21-code", "<Catalog>Кат</Catalog>",
+                        predefined_objects(code_props=False))
+    rc, out = validate(no_code)
+    expect("check21 code", out, present=[
+        "Properties does not declare CodeType — declare the source values"])
+
+    item_state = base_tree(work, "c21-item", "<Catalog>Кат</Catalog>",
+                           predefined_objects(item_state=False))
+    rc, out = validate(item_state)
+    expect("check21 item state", out, present=[
+        "1 item(s) in Ext/Predefined.xml have no <ExtensionState>"])
+
+
 def test_check16(work):
     children = "<Catalog>Кат</Catalog>"
     flagged = generated(CATALOG_TYPES)[:-len("</InternalInfo>")] + (
@@ -763,6 +821,7 @@ def main():
         test_check18(work)
         test_check19(work)
         test_check20(work)
+        test_check21(work)
         test_broken_inputs(work)
         test_check9_10_hunks(work)
         test_check11_12_hunks(work)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# interface-edit v1.26 — Edit 1C CommandInterface.xml
+# interface-edit v1.27 — Edit 1C CommandInterface.xml
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
-# Synced with interface-edit.ps1 v1.26 (upstream 4a8f523): one-line JSON diagnostics instead
+# Synced with interface-edit.ps1 v1.27 (upstream 7e66636): one-line JSON diagnostics instead
 #        of a stack trace, BOM/UTF-16/strict-UTF-8 input files, the external object root in
 #        the format-version lookup, Russian singular/plural type aliases (with and without
 #        ё), the canonical CRLF style of a newly created CommandInterface.xml, and the
@@ -9,6 +9,8 @@
 # Local: keeps the target file's line endings and adds no "&#13;" when it rewrites
 #        an existing XML file (tools/_shared/xml_eol.py). The validator is the sibling
 #        interface-validate.py, not the upstream ../../interface-validate path.
+# Upstream v1.27 changes only the nested PowerShell launch (`-ExecutionPolicy Bypass`);
+#        this peer calls the sibling .py validator directly, so its behaviour is unchanged.
 
 import argparse
 import json

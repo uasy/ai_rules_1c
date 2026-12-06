@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Focused parity checks for the Python SKD ports against upstream 4a8f523.
+"""Focused parity checks for the Python SKD ports against upstream 7e66636.
 
 Run: python -B tools/tests/skd-mxl-upstream-regression.py
 
 The upstream .ps1 contracts (skd-info v1.15, skd-validate v1.9, skd-decompile
-v0.109, skd-edit v1.51) are exercised through the real CLI of each .py port:
+v0.109, skd-edit v1.53, skd-compile v1.149) are exercised through the real CLI of each .py port:
 date fractions in a type, a list of data-parameter values, the XSD
 order/type/value check, period values, available values, the renamed dataset
 source key, always-explicit variant selection/structure, the strict JSON input
@@ -441,7 +441,8 @@ EDIT_SCHEMA = (
 ).format(schema=SCHEMA_NS, v8=V8_NS)
 
 
-def write_edit_fixture(root, eol="\n", bom=False, with_filter=True, with_data_parameter=True):
+def write_edit_fixture(root, eol="\n", bom=False, with_filter=True, with_data_parameter=True,
+                       filter_item=None):
     """A small but ordered DCS: dataset fields before dataSource, settings in XSD order."""
     root = Path(root)
     template_dir = root / "Templates" / "Схема" / "Ext"
@@ -449,15 +450,13 @@ def write_edit_fixture(root, eol="\n", bom=False, with_filter=True, with_data_pa
     (root / ".dev.env").write_text("SUPPORT_GUARD=off\n", encoding="utf-8")
     filter_block = ""
     if with_filter:
-        filter_block = (
-            "\t\t\t<dcsset:filter>\n"
+        item_xml = filter_item or (
             "\t\t\t\t<dcsset:item xsi:type=\"dcsset:FilterItemComparison\">\n"
             "\t\t\t\t\t<dcsset:left xsi:type=\"dcscor:Field\">Поле</dcsset:left>\n"
             "\t\t\t\t\t<dcsset:comparisonType>Equal</dcsset:comparisonType>\n"
             "\t\t\t\t\t<dcsset:right xsi:type=\"xs:string\">x</dcsset:right>\n"
-            "\t\t\t\t</dcsset:item>\n"
-            "\t\t\t</dcsset:filter>\n"
-        )
+            "\t\t\t\t</dcsset:item>\n")
+        filter_block = "\t\t\t<dcsset:filter>\n" + item_xml + "\t\t\t</dcsset:filter>\n"
     data_parameter_block = ""
     if with_data_parameter:
         data_parameter_block = (
@@ -662,6 +661,92 @@ class SkdEditUpstreamRegression(unittest.TestCase):
         self.assertEqual(names[-1], "item")
         self.assertLess(names.index("outputParameters"), names.index("item"))
 
+    def test_edit_role_children_follow_xsd_order(self):
+        """v1.53: <role> children are written in XSD DataSetFieldRole order."""
+        template = write_edit_fixture(self.work)
+        result = run_edit(template, "-Operation", "add-field",
+                          "-Value", "Поле2: Строка(5) @dimension @period",
+                          "-DataSet", "Набор", "-NoSelection", cwd=self.work)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        role = find_field(xml_root(template), "Поле2").find(
+            "{%s}role" % SCHEMA_NS)
+        self.assertIsNotNone(role, "no <role> element written")
+        self.assertEqual(child_names(role), ["periodNumber", "periodType", "dimension"])
+
+    def test_edit_filter_skips_a_semantically_equivalent_item(self):
+        """v1.53: an equivalent filter item is skipped, not duplicated."""
+        template = write_edit_fixture(self.work)
+        first = run_edit(template, "-Operation", "add-filter", "-Value", "Поле = x",
+                         "-Variant", "Основной", cwd=self.work)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        again = run_edit(template, "-Operation", "add-filter", "-Value", "Поле = x",
+                         "-Variant", "Основной", cwd=self.work)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn("already exists", again.stdout)
+        items = list(xml_root(template).iter("{%s}item" % SET_NS))
+        comparisons = [i for i in items
+                       if (i.get("{%s}type" % XSI_NS) or "").endswith("FilterItemComparison")]
+        self.assertEqual(1, len(comparisons), "the equivalent filter item was duplicated")
+        # A different value is a different filter item.
+        other = run_edit(template, "-Operation", "add-filter", "-Value", "Поле = y",
+                         "-Variant", "Основной", cwd=self.work)
+        self.assertEqual(other.returncode, 0, other.stdout + other.stderr)
+        items = [i for i in xml_root(template).iter("{%s}item" % SET_NS)
+                 if (i.get("{%s}type" % XSI_NS) or "").endswith("FilterItemComparison")]
+        self.assertEqual(2, len(items))
+
+    def test_edit_filter_equivalence_matrix(self):
+        """v1.53 equivalence rules, one subcase each (CLI only, fresh fixture per case)."""
+        base_item = ('<dcsset:item xsi:type="dcsset:FilterItemComparison">'
+                     "<dcsset:left xsi:type=\"dcscor:Field\">Поле</dcsset:left>"
+                     "<dcsset:comparisonType>Equal</dcsset:comparisonType>"
+                     "<dcsset:right xsi:type=\"xs:string\">x</dcsset:right>{extra}"
+                     "</dcsset:item>")
+        cases = (
+            # (label, extra XML inside the existing item, add-filter value, expect skip)
+            ("absent use == explicit true", "<dcsset:use>true</dcsset:use>", "Поле = x", True),
+            ("explicit use=true == true", "<dcsset:use>1</dcsset:use>", "Поле = x", True),
+            ("use=false is distinct", "<dcsset:use>false</dcsset:use>", "Поле = x", False),
+            ("absent viewMode == Normal", "<dcsset:viewMode>Normal</dcsset:viewMode>", "Поле = x", True),
+            ("viewMode Auto is distinct", "<dcsset:viewMode>Auto</dcsset:viewMode>", "Поле = x", False),
+            ("cosmetic presentations ignored",
+             "<dcsset:presentation xsi:type=\"xs:string\">P</dcsset:presentation>"
+             "<dcsset:userSettingPresentation xsi:type=\"xs:string\">U</dcsset:userSettingPresentation>",
+             "Поле = x", True),
+            ("left is case-insensitive",
+             "", "поле = x", True),
+            ("right literal is case-sensitive",
+             "", "Поле = X", False),
+            ("userSettingID absent on the new one is distinct",
+             "<dcsset:userSettingID>11111111-1111-1111-1111-111111111111</dcsset:userSettingID>",
+             "Поле = x", False),
+            ("unknown attribute makes the item not comparable",
+             "", "@normal Поле = x", False),
+            ("nested left is not a duplicate",
+             "", "Поле = x", False),
+        )
+        for index, (label, extra, value, expect_skip) in enumerate(cases):
+            with self.subTest(label=label):
+                # A malformed/nested existing item is injected for the last case only.
+                if label == "nested left is not a duplicate":
+                    item = base_item.format(extra="").replace(
+                        "<dcsset:left xsi:type=\"dcscor:Field\">Поле</dcsset:left>",
+                        "<dcsset:left><dcscor:Field>Поле</dcscor:Field></dcsset:left>")
+                elif label == "unknown attribute makes the item not comparable":
+                    item = base_item.format(extra="").replace(
+                        "<dcsset:item xsi:type=\"dcsset:FilterItemComparison\">",
+                        "<dcsset:item xsi:type=\"dcsset:FilterItemComparison\" "
+                        "xmlns:q=\"http://example.invalid\" q:mark=\"1\">")
+                else:
+                    item = base_item.format(extra=extra)
+                template = write_edit_fixture(self.work, filter_item=item)
+                result = run_edit(template, "-Operation", "add-filter", "-Value", value,
+                                  "-Variant", "Основной", cwd=self.work)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                skipped = "already exists" in result.stdout
+                self.assertEqual(expect_skip, skipped,
+                                 f"{label}: expected skip={expect_skip}: {result.stdout}")
+
     def test_edit_text_escaping_keeps_the_quote_in_text(self):
         template = write_edit_fixture(self.work)
         result = run_edit(template, "-Operation", "add-field", "-Value", 'ПолеТ: Строка(5) [<&">]',
@@ -735,6 +820,49 @@ class SkdCompileUpstreamRegression(unittest.TestCase):
         empty = run(SKD_COMPILE, "-Value", "   ", "-OutputPath", out, cwd=self.work)
         self.assertEqual(empty.returncode, 1, empty.stdout + empty.stderr)
         self.assertIn("input is empty", empty.stderr)
+
+    def test_compile_additional_properties_nmtoken_and_scalar_refusal(self):
+        """v1.149: an xs:NMTOKEN key and a scalar-only value, refused before the write."""
+        base = [{"name": "Н", "query": "ВЫБРАТЬ 1"}]
+        out = self.work / "props.xml"
+        for label, props in (("space in key", {"1 bad": "x"}),
+                             ("nested value", {"ok": {"nested": 1}})):
+            with self.subTest(label=label):
+                definition = self._write("props.json", {
+                    "dataSets": base,
+                    "settingsVariants": [{"name": "О", "settings": {"additionalProperties": props}}]})
+                result = run_compile(definition, out, self.work)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("additionalProperties:", result.stderr)
+                self.assertFalse(out.exists(), "a refused compile wrote the schema")
+        ok = self._write("props-ok.json", {
+            "dataSets": base,
+            "settingsVariants": [{"name": "О", "settings": {
+                "additionalProperties": {"ok.key": "v", "n": 2, "b": True, "z": None}}}]})
+        result = run_compile(ok, out, self.work)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        text = out.read_text(encoding="utf-8-sig")
+        self.assertIn('<v8:Property name="ok.key">', text)
+        self.assertIn('<v8:Value xsi:type="xs:string">2</v8:Value>', text)
+        self.assertIn('<v8:Value xsi:type="xs:string">True</v8:Value>', text)
+
+    def test_compile_order_expression_leaves_role_extras(self):
+        """v1.149: expression/orderType/autoOrder become orderExpression, not <role>."""
+        definition = self._write("oe.json", {
+            "dataSets": [{"name": "Н", "query": "ВЫБРАТЬ 1", "fields": [
+                "Ф1: Строка(5) @dimension expression=Поле orderType=Desc",
+                "Ф2: Строка(5) orderType=Desc"]}]})
+        out = self.work / "oe.xml"
+        result = run_compile(definition, out, self.work)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("orderType/autoOrder ignored", result.stdout)
+        text = out.read_text(encoding="utf-8-sig")
+        first = text[text.index('<field xsi:type="DataSetFieldField">'):]
+        role = first.split("<role>")[1].split("</role>")[0]
+        self.assertIn("dimension", role)
+        self.assertNotIn("orderType", role)
+        self.assertNotIn("expression>", role)
+        self.assertIn("<orderExpression>", first)
 
     def test_compile_bool_flags_are_forgiving_and_braces(self):
         defn = self._write("bool.json", {

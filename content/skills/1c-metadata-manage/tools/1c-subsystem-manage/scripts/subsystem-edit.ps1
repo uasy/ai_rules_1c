@@ -1,5 +1,6 @@
-﻿# subsystem-edit v1.30 — Edit existing 1C subsystem XML (+тип Bot; cfe-diff/cfe-borrow: недостающие типы)
+﻿# subsystem-edit v1.32 — Edit existing 1C subsystem XML (+тип Bot; cfe-diff/cfe-borrow: недостающие типы)
 # Source: https://github.com/Nikolay-Shirokov/cc-1c-skills
+# Local (2026-11-25): the nested validator / batch child starts with -ExecutionPolicy Bypass.
 # Local: .dev.env SUPPORT_GUARD first (fail-closed on an unreadable bin); subsystem-validate is the
 #   sibling in this scripts dir, a missing validator or its non-zero exit is the exit code.
 [CmdletBinding(PositionalBinding=$false)]
@@ -551,13 +552,19 @@ function Parse-ValueList([string]$val, [string]$opName) {
 
 # --- Operations ---
 function Do-AddContent([string[]]$items) {
+	$propsIndent = Get-ChildIndent $script:propsEl
 	$contentEl = $null
 	foreach ($child in $script:propsEl.ChildNodes) {
 		if ($child.NodeType -eq 'Element' -and $child.LocalName -eq "Content") {
 			$contentEl = $child; break
 		}
 	}
-	if (-not $contentEl) { Write-Error "No <Content> element found"; exit 1 }
+	# Content в XSD — последний в Properties; каркасы без него (заимствованные и старые) не запрещают правку
+	if (-not $contentEl) {
+		$contentEl = $script:xmlDoc.CreateElement("Content", $script:mdNs)
+		Insert-BeforeElement $script:propsEl $contentEl $null $propsIndent
+		Info "Created <Content> element"
+	}
 
 	# Get existing items for dedup
 	$existing = @()
@@ -568,7 +575,6 @@ function Do-AddContent([string[]]$items) {
 	}
 
 	# Determine indentation
-	$propsIndent = Get-ChildIndent $script:propsEl
 	$contentIndent = "$propsIndent`t"
 
 	# Expand self-closing if needed
@@ -603,7 +609,11 @@ function Do-RemoveContent([string[]]$items) {
 			$contentEl = $child; break
 		}
 	}
-	if (-not $contentEl) { Write-Error "No <Content> element found"; exit 1 }
+	# Нет <Content> — состав пуст; удалять нечего, но и падать незачем
+	if (-not $contentEl) {
+		foreach ($item in $items) { Warn "Content item not found: $item" }
+		return
+	}
 
 	foreach ($item in $items) {
 		$found = $false
@@ -812,7 +822,7 @@ if (-not $NoValidate) {
 		Write-Host ""
 		Write-Host "--- Running subsystem-validate ---"
 		$psExe = if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) { Join-Path $PSHOME 'pwsh' } else { 'powershell.exe' }
-		& $psExe -NoProfile -File $validateScript -SubsystemPath $resolvedPath
+		& $psExe -NoProfile -ExecutionPolicy Bypass -File $validateScript -SubsystemPath $resolvedPath
 		$script:validateExitCode = $LASTEXITCODE
 		if ($script:validateExitCode -ne 0) {
 			[Console]::Error.WriteLine("[ERROR] subsystem-validate завершился с кодом $($script:validateExitCode): изменение записано, но проверка не пройдена. Разберите вывод выше перед загрузкой в базу.")

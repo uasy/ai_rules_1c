@@ -13,8 +13,9 @@ name: validate-rules
 #   validate (windows) — the ruleset validator, the PowerShell tool regressions,
 #     the full Python suite including the PowerShell/Python parity and
 #     installer packaging gates, which need a PowerShell host (--strict: a case
-#     skipped for a missing PowerShell host fails the job), and the opt-in
-#     support-guard hook of the Claude Code plugin against the PowerShell guard.
+#     skipped for a missing PowerShell host fails the job), the opt-in agent hooks
+#     for Claude Code / Codex / Cursor, and the support-guard hook of the Claude
+#     Code plugin against the PowerShell guard.
 #   python-ports (linux) — the safety contract of the Python ports on the
 #     platform they exist for. Runs with --python-only, so the PowerShell-bound
 #     cases are skipped rather than silently passing.
@@ -32,11 +33,11 @@ jobs:
   content-skills:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Install DOCX runtime
@@ -49,9 +50,9 @@ jobs:
   validate:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
@@ -64,6 +65,10 @@ jobs:
       - name: Validate ruleset structure
         shell: powershell
         run: .\tools\validate-rules.ps1
+
+      - name: README claim regressions
+        shell: powershell
+        run: .\tools\tests\readme-claims.ps1
 
       - name: Tool policy settings migration
         shell: powershell
@@ -169,13 +174,20 @@ jobs:
 
       # plugins/1c-rules/hooks: the Node hook and the PowerShell guard of the
       # vendored tools must reach the same verdict on the same synthetic dumps.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
 
       - name: Replay optional native search against rendered graders
         shell: powershell
         run: node tools/tests/search-order-regression.mjs "$env:RUNNER_TEMP\gate-evals"
+
+      - name: Agent hooks (Claude Code, Codex, Cursor)
+        shell: powershell
+        run: .\tools\tests\agent-hooks.ps1
+
+      - name: Shared post-edit code rules
+        run: node --test tools/tests/code-rules.test.mjs
 
       - name: Support-guard hook (Node hook vs PowerShell guard)
         shell: powershell
@@ -184,9 +196,9 @@ jobs:
   python-ports:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 

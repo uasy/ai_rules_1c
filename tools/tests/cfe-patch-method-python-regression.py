@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused regression for the cfe-patch-method Python port (v2.16).
+"""Focused regression for the cfe-patch-method Python port (v2.17).
 
 Covers the generation path and the &ИзменениеИКонтроль resync:
 bilingual RU/EN declarations, CommonForm module paths, the extended-property
@@ -230,6 +230,42 @@ def run_mode(root, mode):
     return run_rc("-ExtensionPath", os.path.join(root, "ext"),
                   "-ConfigPath", os.path.join(root, "src"),
                   "-ModulePath", "Catalog.X.ObjectModule", mode)
+
+
+def descriptor_lf(ver="2.20", name="X"):
+    """Catalog descriptor with an empty <InternalInfo/> (patch target)."""
+    return catalog_descriptor(ver, name=name, empty_internal=True)
+
+
+def test_property_state_eol_follows_target(work):
+    """v2.17: the PropertyState block takes the descriptor's own EOL.
+
+    Before the fix the block was built with CRLF unconditionally, so an LF
+    descriptor came out with mixed line endings.
+    """
+    ru = ("Процедура М(А, Б)\n"
+          "\tА = 1;\n"
+          "КонецПроцедуры\n")
+    for label, nl, expect_crlf in (("lf", "\n", False), ("crlf", "\r\n", True)):
+        root = build_tree(work, "eol-" + label, ru)
+        desc_path = os.path.join(root, "ext", "Catalogs", "X.xml")
+        with open(desc_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(descriptor_lf(ver="2.20").replace("\n", nl))
+        run("-ExtensionPath", os.path.join(root, "ext"),
+            "-ConfigPath", os.path.join(root, "src"),
+            "-ModulePath", "Catalog.X.ObjectModule",
+            "-MethodName", "М", "-InterceptorType", "After")
+        raw = open(desc_path, "rb").read()
+        if b"<xr:PropertyState>" not in raw:
+            FAILURES.append(f"eol {label}: no PropertyState written")
+            continue
+        if expect_crlf and b"\r\n" not in raw:
+            FAILURES.append(f"eol {label}: CRLF descriptor lost its CRLF")
+        if not expect_crlf:
+            if b"\r" in raw:
+                FAILURES.append(f"eol {label}: CRLF inserted into an LF descriptor")
+            if b"\r\n" in raw:
+                FAILURES.append(f"eol {label}: mixed line endings in an LF descriptor")
 
 
 def test_resync(work):
@@ -492,6 +528,7 @@ def main():
     work = tempfile.mkdtemp(prefix="cfe-patch-py-")
     try:
         test_generation(work)
+        test_property_state_eol_follows_target(work)
         test_resync(work)
         test_guard_paths(work)
     finally:

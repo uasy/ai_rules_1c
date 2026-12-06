@@ -330,6 +330,21 @@ Register-Case 'meta-edit: add-attribute keeps BOM, LF and tight self-closing tag
     Assert-True (($delta.Added | Where-Object { $_ -notmatch '^\s*$' }).Count -eq $delta.Added.Count) 'blank lines added'
 }
 
+Register-Case 'tools: every nested powershell / pwsh -File launch passes -ExecutionPolicy' {
+    param($Work)
+    $bad = @()
+    foreach ($f in Get-ChildItem -LiteralPath $ToolsDir -Recurse -Filter '*.ps1') {
+        $n = 0
+        foreach ($line in [System.IO.File]::ReadAllLines($f.FullName, [System.Text.Encoding]::UTF8)) {
+            $n++
+            if ($line -match '^\s*#') { continue }
+            if ($line -match 'WriteLine|Write-Host' ) { continue }
+            if ($line -match '-NoProfile\b.*\s-File\b' -and $line -notmatch '-ExecutionPolicy') { $bad += "$($f.Name):$n" }
+        }
+    }
+    Assert-Equal 0 $bad.Count "nested -File launches without -ExecutionPolicy: $($bad -join ', ')"
+}
+
 Register-Case 'meta-edit: add-attribute on a CRLF dump keeps CRLF' {
     param($Work)
     Copy-Fixture 'config-dump' $Work "`r`n"
@@ -617,7 +632,25 @@ Register-Case 'meta-edit: a missing element or an invalid enum value is refused,
     Assert-True ($text -cnotmatch '<codeallowedlength') 'the property key was written in the case it was given'
 }
 
-# ---------------------------------------------------------------- C. meta-validate form checks
+# ---------------------------------------------------------------- C. meta-validate
+
+Register-Case 'meta-validate: Configuration.xml is accepted but its Name is still checked' {
+    param($Work)
+    Copy-Fixture 'config-dump' $Work "`n"
+    $target = Join-Path $Work 'Configuration.xml'
+    $run = Invoke-Tool $MetaValidate @('-ObjectPath', $target) $Work
+    $combined = "$($run.StdOut)$($run.StdErr)"
+    Assert-Equal 0 $run.ExitCode "meta-validate rejected Configuration.xml: $combined"
+    Assert-True ($combined -match 'Validation OK: Configuration\.') "no Configuration success verdict: $combined"
+
+    $namePattern = [regex]'<Name>[^<]*</Name>'
+    $text = $namePattern.Replace((Get-FileFacts $target).Text, '<Name>Invalid Name</Name>', 1)
+    [System.IO.File]::WriteAllText($target, $text, (New-Object System.Text.UTF8Encoding($true)))
+    $invalid = Invoke-Tool $MetaValidate @('-ObjectPath', $target) $Work
+    $combined = "$($invalid.StdOut)$($invalid.StdErr)"
+    Assert-True ($invalid.ExitCode -ne 0) "an invalid configuration Name was accepted: $combined"
+    Assert-True ($combined -match '3\. Properties: Name') "the invalid Name was not checked: $combined"
+}
 
 Register-Case 'meta-validate: an inline ChildObjects/Form descriptor is rejected (6a)' {
     param($Work)
@@ -1184,6 +1217,97 @@ Register-Case 'meta-compile: a brand-new type group lands in canonical type orde
     $delta = Get-LineDelta $before $after
     Assert-Equal 0 $delta.Removed.Count "registration removed lines: $($delta.Removed -join ' | ')"
     Assert-Equal 1 $delta.Added.Count "registration must add exactly one line, added: $($delta.Added -join ' | ')"
+}
+
+# Writes a definition JSON next to the fixture and compiles it; returns the tool run.
+function Invoke-MetaCompileJson([string]$Work, [string]$Json, [string]$FileName = 'def.json', [string[]]$Extra = @()) {
+    [System.IO.File]::WriteAllText((Join-Path $Work $FileName), $Json, (New-Object System.Text.UTF8Encoding($false)))
+    return (Invoke-Tool $MetaCompile (@('-JsonPath', (Join-Path $Work $FileName), '-OutputDir', $Work) + $Extra) $Work)
+}
+
+Register-Case 'meta-compile: modules=false skips the empty object / manager module stubs, default keeps them' {
+    param($Work)
+    Copy-Fixture 'config-dump' $Work "`n"
+    $run = Invoke-MetaCompileJson $Work '{"type":"Report","name":"NoCodeReport","modules":false}' 'no-modules.json'
+    Assert-Equal 0 $run.ExitCode "meta-compile modules=false (stderr: $($run.StdErr))"
+    Assert-True (Test-Path -LiteralPath (Join-Path $Work 'Reports\NoCodeReport.xml')) 'the report XML was not written'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $Work 'Reports\NoCodeReport\Ext\ObjectModule.bsl'))) 'ObjectModule.bsl was created despite modules=false'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $Work 'Reports\NoCodeReport\Ext\ManagerModule.bsl'))) 'ManagerModule.bsl was created despite modules=false'
+
+    $run = Invoke-MetaCompileJson $Work '{"type":"Report","name":"CodeReport"}' 'with-modules.json'
+    Assert-Equal 0 $run.ExitCode "meta-compile default modules (stderr: $($run.StdErr))"
+    Assert-True (Test-Path -LiteralPath (Join-Path $Work 'Reports\CodeReport\Ext\ObjectModule.bsl')) 'default: ObjectModule.bsl is missing'
+    Assert-True (Test-Path -LiteralPath (Join-Path $Work 'Reports\CodeReport\Ext\ManagerModule.bsl')) 'default: ManagerModule.bsl is missing'
+
+    # modules=false never touches the module of a common module: there the module is the object's content.
+    $run = Invoke-MetaCompileJson $Work '{"type":"CommonModule","name":"NoStubModule","modules":false}' 'common-module.json'
+    Assert-Equal 0 $run.ExitCode "meta-compile CommonModule modules=false (stderr: $($run.StdErr))"
+    Assert-True (Test-Path -LiteralPath (Join-Path $Work 'CommonModules\NoStubModule\Ext\Module.bsl')) 'CommonModule Module.bsl must stay'
+
+    $run = Invoke-MetaCompileJson $Work '{"type":"Report","name":"BadFlag","modules":"maybe"}' 'bad-flag.json'
+    Assert-True ($run.ExitCode -ne 0) 'a non-boolean modules value was accepted'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $Work 'Reports\BadFlag.xml'))) 'a refused definition wrote the report'
+}
+
+Register-Case 'meta-compile: ScheduledJob schedule writes Ext/Schedule.xml in the Designer shape' {
+    param($Work)
+    Copy-Fixture 'config-dump' $Work "`n"
+    $json = '{"type":"ScheduledJob","name":"TestJob","methodName":"TestModule.Run","schedule":{"beginTime":"08:15","weekDays":[1,2,3,4,5],"repeatPeriodInDay":600}}'
+    $run = Invoke-MetaCompileJson $Work $json 'job.json'
+    Assert-Equal 0 $run.ExitCode "meta-compile ScheduledJob (stderr: $($run.StdErr))"
+    $sched = Join-Path $Work 'ScheduledJobs\TestJob\Ext\Schedule.xml'
+    Assert-True (Test-Path -LiteralPath $sched) 'Ext/Schedule.xml was not written'
+    $facts = Get-FileFacts $sched
+    Assert-True $facts.Bom 'Schedule.xml has no UTF-8 BOM'
+    Assert-Equal 0 $facts.LoneLf 'Schedule.xml must use CRLF only'
+    Assert-True ($facts.Crlf -gt 0) 'Schedule.xml has no CRLF'
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.LoadXml($facts.Text)
+    $root = $doc.DocumentElement
+    Assert-Equal 'JobSchedule' $root.LocalName 'root element'
+    Assert-Equal '2.17' $root.GetAttribute('version') 'version follows the configuration format'
+    $node = $root.FirstChild
+    while ($node -and $node.NodeType -ne 'Element') { $node = $node.NextSibling }
+    Assert-Equal 'Schedule' $node.LocalName 'child element'
+    Assert-Equal '08:15:00' $node.GetAttribute('BeginTime') 'BeginTime'
+    Assert-Equal '00:00:00' $node.GetAttribute('EndTime') 'EndTime'
+    Assert-Equal '600' $node.GetAttribute('RepeatPeriodInDay') 'RepeatPeriodInDay'
+    Assert-Equal '0' $node.GetAttribute('RepeatPause') 'RepeatPause'
+    Assert-Equal '0001-01-01' $node.GetAttribute('BeginDate') 'BeginDate'
+    Assert-Equal '1' $node.GetAttribute('WeeksPeriod') 'WeeksPeriod'
+    Assert-Equal '1' $node.GetAttribute('DaysRepeatPeriod') 'DaysRepeatPeriod'
+    Assert-Equal '1 2 3 4 5' ($node.SelectSingleNode("*[local-name()='WeekDays']").InnerText) 'WeekDays'
+    Assert-Equal '1 2 3 4 5 6 7 8 9 10 11 12' ($node.SelectSingleNode("*[local-name()='Months']").InnerText) 'Months'
+    Assert-True ($facts.Text -match '\t<Schedule BeginDate="0001-01-01" EndDate="0001-01-01" BeginTime="08:15:00" EndTime="00:00:00" CompletionTime="00:00:00" CompletionInterval="0" RepeatPeriodInDay="600" RepeatPause="0" WeekDayInMonth="0" DayInMonth="0" WeeksPeriod="1" DaysRepeatPeriod="1">') 'attribute order of <Schedule> differs from Designer'
+}
+
+Register-Case 'meta-compile: ScheduledJob without schedule writes no Schedule.xml' {
+    param($Work)
+    Copy-Fixture 'config-dump' $Work "`n"
+    $run = Invoke-MetaCompileJson $Work '{"type":"ScheduledJob","name":"PlainJob","methodName":"TestModule.Run"}' 'plain-job.json'
+    Assert-Equal 0 $run.ExitCode "meta-compile ScheduledJob (stderr: $($run.StdErr))"
+    Assert-True (Test-Path -LiteralPath (Join-Path $Work 'ScheduledJobs\PlainJob.xml')) 'the job XML was not written'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $Work 'ScheduledJobs\PlainJob'))) 'a Schedule directory appeared without a schedule key'
+}
+
+Register-Case 'meta-compile: an invalid ScheduledJob schedule is refused before anything is written' {
+    param($Work)
+    Copy-Fixture 'config-dump' $Work "`n"
+    $configBefore = (Get-FileHash -LiteralPath (Join-Path $Work 'Configuration.xml') -Algorithm SHA256).Hash
+    $bad = @(
+        @{ Name = 'BadDay';  Json = '{"type":"ScheduledJob","name":"BadDay","schedule":{"weekDays":[8]}}';          Pattern = 'weekDays' },
+        @{ Name = 'BadKey';  Json = '{"type":"ScheduledJob","name":"BadKey","schedule":{"beginTim":"08:15"}}';       Pattern = "unknown key 'beginTim'" },
+        @{ Name = 'BadTime'; Json = '{"type":"ScheduledJob","name":"BadTime","schedule":{"beginTime":"25:00"}}';     Pattern = 'beginTime' },
+        @{ Name = 'BadDate'; Json = '{"type":"ScheduledJob","name":"BadDate","schedule":{"beginDate":"2026-13-01"}}'; Pattern = 'beginDate' }
+    )
+    foreach ($case in $bad) {
+        $run = Invoke-MetaCompileJson $Work $case.Json "$($case.Name).json"
+        Assert-True ($run.ExitCode -ne 0) "$($case.Name): an invalid schedule was accepted"
+        Assert-True ("$($run.StdErr)" -match [regex]::Escape($case.Pattern)) "$($case.Name): no clear message: $($run.StdErr)"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $Work "ScheduledJobs\$($case.Name).xml"))) "$($case.Name): the job XML was written"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $Work "ScheduledJobs\$($case.Name)"))) "$($case.Name): the job directory was created"
+    }
+    Assert-Equal $configBefore (Get-FileHash -LiteralPath (Join-Path $Work 'Configuration.xml') -Algorithm SHA256).Hash 'Configuration.xml changed although every definition was refused'
 }
 
 Register-Case 'meta-compile: re-registering the same object is a no-op' {
@@ -2072,6 +2196,63 @@ function Get-RoleUuid([string]$RoleXml) {
     $m = [regex]::Match((Get-FileFacts $RoleXml).Text, '<Role uuid="([0-9a-fA-F-]{36})"')
     Assert-True $m.Success "no <Role uuid> in $RoleXml"
     return $m.Groups[1].Value
+}
+
+Register-Case 'role tools: type positions and aliases are canonicalized' {
+    param($Work)
+    $dump = Join-Path $Work 'dump'
+    Copy-Fixture 'config-dump' $dump "`n"
+    $documentName = -join @(0x0414, 0x043E, 0x043A, 0x0443, 0x043C, 0x0435, 0x043D, 0x0442 | ForEach-Object { [char]$_ })
+    $catalogPath = Join-Path $dump 'Catalogs\TestCatalog.xml'
+    $catalog = (Get-FileFacts $catalogPath).Text.Replace('<Name>Baza</Name>', "<Name>$documentName</Name>")
+    [IO.File]::WriteAllText($catalogPath, $catalog, (New-Object Text.UTF8Encoding($true)))
+    $json = Join-Path $Work 'aliases-role.json'
+    $definition = @{
+        name = 'RegrAliasRole'
+        objects = @(
+            'catalog.testcatalog: read',
+            @{ name = "catalog.TestCatalog.attribute.$documentName"; rights = @{ view = $false } }
+        )
+    } | ConvertTo-Json -Depth 5
+    [IO.File]::WriteAllText($json, $definition, (New-Object Text.UTF8Encoding($false)))
+    $compiled = Invoke-Tool $RoleCompile @('-JsonPath', $json, '-OutputDir', $dump) $Work
+    Assert-Equal 0 $compiled.ExitCode "role-compile aliases (stderr: $($compiled.StdErr))"
+    $rights = Join-Path $dump 'Roles\RegrAliasRole\Ext\Rights.xml'
+    $xml = New-Object System.Xml.XmlDocument
+    $xml.Load($rights)
+    $ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
+    $ns.AddNamespace('r', 'http://v8.1c.ru/8.2/roles')
+    $root = $xml.SelectSingleNode("/r:Rights/r:object[r:name='Catalog.testcatalog']", $ns)
+    Assert-True ($null -ne $root) 'lower-case English type and right were not canonicalized'
+    Assert-Equal 'true' $root.SelectSingleNode("r:right[r:name='Read']/r:value", $ns).InnerText 'canonical Read right'
+    $attributeName = "Catalog.TestCatalog.Attribute.$documentName"
+    $attributes = $xml.SelectNodes("/r:Rights/r:object[r:name='$attributeName']", $ns)
+    Assert-Equal 1 $attributes.Count 'role-compile translated a name segment as a type'
+    Assert-Equal 'false' $attributes[0].SelectSingleNode("r:right[r:name='View']/r:value", $ns).InnerText 'canonical View right'
+
+    $editJson = Join-Path $Work 'aliases-edit-role.json'
+    $editDefinition = @{
+        name = 'RegrAliasEditRole'
+        objects = @('catalog.testcatalog: read')
+    } | ConvertTo-Json -Depth 5
+    [IO.File]::WriteAllText($editJson, $editDefinition, (New-Object Text.UTF8Encoding($false)))
+    $editCompiled = Invoke-Tool $RoleCompile @('-JsonPath', $editJson, '-OutputDir', $dump) $Work
+    Assert-Equal 0 $editCompiled.ExitCode "role-compile edit fixture (stderr: $($editCompiled.StdErr))"
+    $editRolePath = Join-Path $dump 'Roles\RegrAliasEditRole'
+    $editRights = Join-Path $editRolePath 'Ext\Rights.xml'
+    $edited = Invoke-Tool $RoleEdit @('-RolePath', $editRolePath, '-Operation', 'deny-rights', '-Value', "catalog.TestCatalog.attribute.$documentName`: edit") $Work
+    Assert-Equal 0 $edited.ExitCode "role-edit aliases (stdout: $($edited.StdOut) stderr: $($edited.StdErr))"
+    $editXml = New-Object System.Xml.XmlDocument
+    $editXml.Load($editRights)
+    $editNs = New-Object System.Xml.XmlNamespaceManager($editXml.NameTable)
+    $editNs.AddNamespace('r', 'http://v8.1c.ru/8.2/roles')
+    $editAttributes = $editXml.SelectNodes("/r:Rights/r:object[r:name='$attributeName']", $editNs)
+    Assert-Equal 1 $editAttributes.Count 'role-edit did not create exactly one canonical attribute object'
+    Assert-Equal 'false' $editAttributes[0].SelectSingleNode("r:right[r:name='Edit']/r:value", $editNs).InnerText 'role-edit canonical Edit right'
+    $wrongAttributes = @($editXml.SelectNodes('/r:Rights/r:object', $editNs) | Where-Object {
+        $_.SelectSingleNode('r:name', $editNs).InnerText -match '(?i)Attribute\.Document'
+    })
+    Assert-Equal 0 $wrongAttributes.Count 'role-edit translated the attribute name to Document'
 }
 
 Register-Case 'role-validate: a second positional argument is refused, not written over' {

@@ -127,9 +127,11 @@ def write_command_interface(root, version="2.17", body="", **kwargs):
 
 
 def subsystem_text(name="X", version="2.17", content=(), children=(),
-                   include_in_ci="true", use_one="false"):
+                   include_in_ci="true", use_one="false", with_content=True):
     content_xml = ""
-    if content:
+    if not with_content:
+        content_xml = ""
+    elif content:
         items = "".join(f'\t\t\t\t<xr:Item xsi:type="xr:MDObjectRef">{item}</xr:Item>\n'
                         for item in content)
         content_xml = "\t\t\t<Content>\n" + items + "\t\t\t</Content>\n"
@@ -585,6 +587,34 @@ class InterfaceSubsystemUpstreamRegression(unittest.TestCase):
         self.assertFalse((self.src / "Subsystems" / "X").exists(),
                          "the deferred stub directory was created by a refused run")
         self.assertEqual(before, snapshot(self.project), "a refused run changed the tree")
+
+    def test_subsystem_edit_add_content_creates_missing_element(self):
+        """A scaffold without <Content> (borrowed or older dump) must not block add-content."""
+        write_config(self.src)
+        path = write_subsystem(self.src / "Subsystems" / "X.xml", name="X", with_content=False)
+        self.assertNotIn(b"<Content", path.read_bytes())
+        run = self._isubsys("-SubsystemPath", path, "-Operation", "add-content",
+                            "-Value", "Справочник.Номенклатура", "-NoValidate")
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("Created <Content> element", run.stdout)
+        tree = etree.parse(str(path))
+        subsystem = tree.getroot()[0]
+        props = subsystem.find(f"{{{MD_NS}}}Properties")
+        names = [etree.QName(child).localname for child in props if isinstance(child.tag, str)]
+        self.assertEqual("Content", names[-1], f"Content is not last in Properties: {names}")
+        items = [((i.text or "").strip()) for i in props.findall(f"{{{MD_NS}}}Content/{{{XR_NS}}}Item")]
+        self.assertEqual(["Catalog.Номенклатура"], items)
+
+    def test_subsystem_edit_remove_content_missing_element_is_noop(self):
+        """No <Content> means empty content: remove warns per item and writes nothing."""
+        write_config(self.src)
+        path = write_subsystem(self.src / "Subsystems" / "X.xml", name="X", with_content=False)
+        before = snapshot(self.project)
+        run = self._isubsys("-SubsystemPath", path, "-Operation", "remove-content",
+                            "-Value", "Справочник.Номенклатура", "-NoValidate")
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("Content item not found", run.stdout)
+        self.assertEqual(before, snapshot(self.project), "a no-op remove rewrote the tree")
 
     def test_subsystem_edit_missing_validator_writes_nothing(self):
         write_config(self.src)

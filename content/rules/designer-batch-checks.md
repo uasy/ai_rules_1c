@@ -101,7 +101,7 @@ Run in this order. Each step costs more than the one before it, and a failure at
 | 2 | **Applicability** (extensions only) | `/CheckCanApplyConfigurationExtensions [-Extension {EXTENSION_NAME}]` | missing intercepted methods, incompatible adopted objects, broken extension mapping |
 | 3 | **Full configuration check** | `/CheckConfig -ConfigLogIntegrity -IncorrectReferences -ThinClient -Server -ExternalConnection -HandlersExistence -ExtendedModulesCheck [-Extension {EXTENSION_NAME}]` | logical integrity, references to deleted objects, missing handlers, errors in `.`-access |
 
-An extension runs all three; the main configuration alone skips step 2. The ladder ends there: **applying is not a check**. The owning command applies after a clean ladder (`/update1cbase` Step 3 — `/UpdateDBCfg` against a confirmed dev/test base), and this file never applies a DB update on its own.
+An extension runs all three before any database apply; the main configuration alone skips step 2 and runs step 3 only when the owning command's large-change trigger fires. A routine main-configuration edit runs step 1 without the full `/CheckConfig`. The ladder ends there: **applying is not a check**. The owning command applies after the required clean checks (`/update1cbase` Step 3 — `/UpdateDBCfg` against a confirmed dev/test base), and this file never applies a DB update on its own.
 
 Notes on the switches:
 
@@ -110,7 +110,7 @@ Notes on the switches:
 - `/CheckConfig` accepts many more mode keys (`-WebClient`, `-MobileClient`, `-ThickClient*`, `-DistributiveModules`, `-UnreferenceProcedures`, `-EmptyHandlers`, …). Add the ones matching the project's run modes; the row above is the baseline, not the maximum.
 - All three steps are read-only against the infobase; loading the artifact that they check is a mutation and follows the dev/test gate of the owning command.
 
-**Budget.** One run per check per artifact state. A failing check is fixed at the source and re-run once against the changed state — re-running an unchanged artifact is forbidden, same as for the MCP validators (`mcp-policy.md → C.1`).
+**Budget.** Run each check once per artifact state. After a failure, fix its cause before repeating the check, up to `FIX_MAX_RETRIES` times. During an update these repeats count toward the current pass in `content/commands/update1cbase.md → Update retry loop`.
 
 ## Extension apply and rollback
 

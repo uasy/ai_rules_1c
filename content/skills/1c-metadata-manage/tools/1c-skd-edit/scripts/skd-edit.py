@@ -1,4 +1,8 @@
-# skd-edit v1.51 — Atomic 1C DCS editor (Python port)
+# skd-edit v1.53 — Atomic 1C DCS editor (Python port)
+# v1.52/v1.53: the XSD order table covers the schema root, a parameter, the four
+# settings list containers, the three data-set kinds and <role>; add-field writes
+# <role> and add-parameter writes its children in XSD order; add-filter skips a
+# semantically equivalent <item> instead of adding a duplicate.
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 import argparse
 import json
@@ -1050,15 +1054,26 @@ def patch_mltext_ru(raw_outer_xml, new_ru_text, indent):
 
 
 def build_role_xml(roles, indent):
+    """<role> children in the XSD DataSetFieldRole order, as the platform writes them."""
     if not roles:
         return ""
-    lines = [f"{indent}<role>"]
+    role_map = {}
     for role in roles:
         if role == "period":
-            lines.append(f"{indent}\t<dcscom:periodNumber>1</dcscom:periodNumber>")
-            lines.append(f"{indent}\t<dcscom:periodType>Main</dcscom:periodType>")
+            # @period sugar; a later explicit role/repeat keeps the first value.
+            role_map.setdefault("periodNumber", "1")
+            role_map.setdefault("periodType", "Main")
         else:
-            lines.append(f"{indent}\t<dcscom:{role}>true</dcscom:{role}>")
+            role_map.setdefault(role, "true")
+    lines = [f"{indent}<role>"]
+    emitted = set()
+    for key in XSD_CHILD_ORDER["DataSetFieldRole"]:
+        if key in role_map:
+            lines.append(f"{indent}\t<dcscom:{key}>{role_map[key]}</dcscom:{key}>")
+            emitted.add(key)
+    for key, value in role_map.items():
+        if key not in emitted:
+            lines.append(f"{indent}\t<dcscom:{key}>{value}</dcscom:{key}>")
     lines.append(f"{indent}</role>")
     return "\n".join(lines)
 
@@ -1242,14 +1257,18 @@ def build_param_fragment(parsed, indent):
 
     if parsed.get("hidden"):
         lines.append(f"{i}\t<useRestriction>true</useRestriction>")
-        lines.append(f"{i}\t<availableAsField>false</availableAsField>")
-
-    if vla:
-        lines.append(f"{i}\t<valueListAllowed>true</valueListAllowed>")
 
     for av in parsed.get("availableValues", []) or []:
         for l in build_available_value_fragment(av, parsed.get("type", ""), f"{i}\t"):
             lines.append(l)
+
+    if vla:
+        lines.append(f"{i}\t<valueListAllowed>true</valueListAllowed>")
+
+    # availableAsField follows valueListAllowed in the XSD (v1.53); a hidden
+    # parameter is not available as a field either.
+    if parsed.get("hidden"):
+        lines.append(f"{i}\t<availableAsField>false</availableAsField>")
 
     if parsed.get("always"):
         lines.append(f"{i}\t<use>Always</use>")
@@ -1293,6 +1312,152 @@ def build_param_fragment(parsed, indent):
         fragments.append("\n".join(e_lines))
 
     return fragments
+
+
+FILTER_ITEM_KNOWN_CHILDREN = ("use", "left", "comparisonType", "right", "viewMode", "userSettingID",
+                                "presentation", "userSettingPresentation")
+
+
+def get_xsi_type_local(el):
+    """Local part of xsi:type (`dcsset:FilterItemComparison` -> `FilterItemComparison`)."""
+    value = el.get(XSI_TYPE) or ""
+    return value.split(":")[-1] if value else ""
+
+
+def test_allowed_attrs(el, allowed=()):
+    """Only the listed attribute local names are accepted (xmlns declarations aside)."""
+    for attr in el.attrib:
+        qname = etree.QName(attr)
+        if qname.namespace == "http://www.w3.org/2000/xmlns/":
+            continue
+        if qname.localname not in allowed:
+            return False
+    return True
+
+
+def test_has_element_children(el):
+    return any(isinstance(ch.tag, str) for ch in el)
+
+
+def get_effective_use(groups):
+    """Absent <use> means true (the XSD boolean default for a filter item)."""
+    if "use" not in groups:
+        return True
+    items = groups["use"]
+    if len(items) > 1:
+        return None
+    el = items[0]
+    if not test_allowed_attrs(el) or test_has_element_children(el):
+        return None
+    value = (el.text or "").strip()
+    if value in ("true", "1"):
+        return True
+    if value in ("false", "0"):
+        return False
+    return None
+
+
+def get_effective_view_mode(groups):
+    """Absent viewMode means Normal; Auto stays distinct (it inherits the container)."""
+    if "viewMode" not in groups:
+        return "Normal"
+    items = groups["viewMode"]
+    if len(items) > 1:
+        return None
+    el = items[0]
+    if not test_allowed_attrs(el) or test_has_element_children(el):
+        return None
+    value = (el.text or "").strip()
+    if not value or value == "Normal":
+        return "Normal"
+    for known in ("QuickAccess", "Inaccessible", "Auto"):
+        if value == known:
+            return known
+    return value
+
+
+def get_filter_item_child_groups(item):
+    """Direct children grouped by local name; None when the shape is not comparable."""
+    groups = {}
+    for child in item:
+        if not isinstance(child.tag, str):
+            continue
+        if etree.QName(child.tag).namespace != SET_NS:
+            return None
+        name = local_name(child)
+        if name not in FILTER_ITEM_KNOWN_CHILDREN:
+            return None
+        groups.setdefault(name, []).append(child)
+    return groups
+
+
+def test_filter_item_equivalent(a, b):
+    """Full comparison of two filter items (v1.53).
+
+    presentation/userSettingPresentation are cosmetic; a userSettingID is compared by
+    presence only, because `@user` generates a new GUID on every run. An unknown or
+    nested shape is not a duplicate: adding twice beats silently skipping.
+    """
+    if get_xsi_type_local(a) != "FilterItemComparison" or get_xsi_type_local(b) != "FilterItemComparison":
+        return False
+    if not test_allowed_attrs(a, ("type",)) or not test_allowed_attrs(b, ("type",)):
+        return False
+    ga, gb = get_filter_item_child_groups(a), get_filter_item_child_groups(b)
+    if ga is None or gb is None:
+        return False
+
+    for name in ("left", "comparisonType", "right", "userSettingID"):
+        if len(ga.get(name, [])) != len(gb.get(name, [])):
+            return False
+
+    ua, ub = get_effective_use(ga), get_effective_use(gb)
+    if ua is None or ub is None or ua != ub:
+        return False
+    vma, vmb = get_effective_view_mode(ga), get_effective_view_mode(gb)
+    if vma is None or vmb is None or vma != vmb:
+        return False
+
+    for name in ("comparisonType", "userSettingID"):
+        for na, nb in zip(ga.get(name, []), gb.get(name, [])):
+            if not test_allowed_attrs(na) or not test_allowed_attrs(nb):
+                return False
+            if test_has_element_children(na) or test_has_element_children(nb):
+                return False
+            if name == "userSettingID":
+                continue
+            if (na.text or "").strip() != (nb.text or "").strip():
+                return False
+
+    for name in ("left", "right"):
+        for na, nb in zip(ga.get(name, []), gb.get(name, [])):
+            if not test_allowed_attrs(na, ("type",)) or not test_allowed_attrs(nb, ("type",)):
+                return False
+            if test_has_element_children(na) or test_has_element_children(nb):
+                return False
+            if get_xsi_type_local(na) != get_xsi_type_local(nb):
+                return False
+            # Field names and design-time references are case-insensitive in 1C.
+            case_insensitive = name == "left" or get_xsi_type_local(na) == "DesignTimeValue"
+            left_text, right_text = (na.text or "").strip(), (nb.text or "").strip()
+            if case_insensitive:
+                if left_text.lower() != right_text.lower():
+                    return False
+            elif left_text != right_text:
+                return False
+    return True
+
+
+def find_duplicate_filter_item(filter_el, new_node):
+    for child in filter_el:
+        if not isinstance(child.tag, str):
+            continue
+        if local_name(child) != "item" or etree.QName(child.tag).namespace != SET_NS:
+            continue
+        if get_xsi_type_local(child) != "FilterItemComparison":
+            continue
+        if test_filter_item_equivalent(child, new_node):
+            return True
+    return False
 
 
 def build_filter_item_fragment(parsed, indent):
@@ -1742,6 +1907,26 @@ def find_element_by_child_value(container, elem_name, child_name, child_value, n
 
 
 XSD_CHILD_ORDER = {
+    # v1.52/v1.53 additions: the root schema, a parameter, the four settings list
+    # containers, the three data-set kinds and <role>.
+    "DataCompositionSchema": ["dataSource", "dataSet", "dataSetLink", "calculatedField", "totalField",
+                              "parameter", "nestedSchema", "template", "fieldTemplate", "groupTemplate",
+                              "groupHeaderTemplate", "totalFieldsTemplate", "defaultSettings",
+                              "settingsVariant"],
+    "Parameter": ["name", "title", "valueType", "value", "useRestriction", "expression", "availableValue",
+                  "valueListAllowed", "availableAsField", "functionalOptionsParameter", "inputParameters",
+                  "denyIncompleteValues", "use"],
+    "selection": ["item", "viewMode", "userSettingID", "userSettingPresentation"],
+    "filter": ["item", "viewMode", "userSettingID", "userSettingPresentation"],
+    "order": ["item", "viewMode", "userSettingID", "userSettingPresentation"],
+    "conditionalAppearance": ["item", "viewMode", "userSettingID", "userSettingPresentation"],
+    "DataSetQuery": ["name", "field", "dataSource", "query", "autoFillFields", "useQueryGroupIfPossible"],
+    "DataSetObject": ["name", "field", "dataSource", "objectName"],
+    "DataSetUnion": ["name", "field", "item"],
+    "DataSetFieldRole": ["periodNumber", "periodType", "dimension", "parentDimension", "account",
+                         "accountTypeExpression", "balance", "balanceGroupName", "balanceType",
+                         "accountingBalanceType", "accountField", "ignoreNullValues", "required",
+                         "dimensionAttribute", "isMain"],
     "settings": ["userFields", "selection", "filter", "dataParameters", "order", "conditionalAppearance",
                  "outputParameters", "item", "additionalProperties", "itemsViewMode", "itemsUserSettingID",
                  "itemsUserSettingPresentation"],
@@ -1765,15 +1950,27 @@ XSD_CHILD_ORDER = {
 
 
 def get_xsd_child_order(container):
-    """Child order by the DCS XSD; the key is the container kind."""
-    if local_name(container) == "settings":
+    """Child order by the DCS XSD; the container kind wins over its xsi:type (v1.53)."""
+    name = local_name(container)
+    if name == "DataCompositionSchema":
+        return XSD_CHILD_ORDER["DataCompositionSchema"]
+    if name == "settings":
         return XSD_CHILD_ORDER["settings"]
-    if local_name(container) == "field":
+    if name == "field":
         return XSD_CHILD_ORDER["DataSetFieldField"]
+    if name == "parameter":
+        return XSD_CHILD_ORDER["Parameter"]
+    if name == "role":
+        return XSD_CHILD_ORDER["DataSetFieldRole"]
+    if name in ("selection", "filter", "order", "conditionalAppearance"):
+        return XSD_CHILD_ORDER[name]
     xsi_type = container.get(XSI_TYPE) or ""
     xsd_type = xsi_type.split(":")[-1] if xsi_type else ""
     if xsd_type and xsd_type in XSD_CHILD_ORDER:
         return XSD_CHILD_ORDER[xsd_type]
+    # A structure group often carries no xsi:type: keep StructureItemGroup for it.
+    if name == "item":
+        return XSD_CHILD_ORDER["StructureItemGroup"]
     return XSD_CHILD_ORDER["StructureItemGroup"]
 
 
@@ -2600,9 +2797,18 @@ elif operation == "add-filter":
         filter_indent = get_container_child_indent(filter_el)
         frag_xml = build_filter_item_fragment(parsed, filter_indent)
         nodes = import_fragment(xml_doc, frag_xml)
+        skipped = False
         for node in nodes:
+            # Semantic duplicate check (v1.53): an equivalent item is skipped, not added.
+            if find_duplicate_filter_item(filter_el, node):
+                print(f'[WARN] Filter "{parsed["field"]} {parsed["op"]}" already exists in '
+                      f'variant "{var_name}" -- skipped')
+                skipped = True
+                continue
             insert_before_element(filter_el, node, None, filter_indent)
-        dirty = True; print(f'[OK] Filter "{parsed["field"]} {parsed["op"]}" added to variant "{var_name}"')
+            dirty = True
+        if not skipped:
+            print(f'[OK] Filter "{parsed["field"]} {parsed["op"]}" added to variant "{var_name}"')
 
 elif operation == "add-dataParameter":
     settings = resolve_variant_settings()

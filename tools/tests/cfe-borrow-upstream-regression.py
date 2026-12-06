@@ -82,6 +82,19 @@ def run(*args, cwd=None):
     return proc.returncode, proc.stdout + proc.stderr
 
 
+def tree_digest(root):
+    """Content digest of a tree: a read-only mode must leave it byte-identical."""
+    digest = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            digest.update(os.path.relpath(full, root).encode())
+            with open(full, "rb") as fh:
+                digest.update(fh.read())
+    return digest.hexdigest()
+
+
 def expect(label, output, present=(), absent=()):
     for s in present:
         if s not in output:
@@ -228,6 +241,497 @@ def test_borrow_main_attribute(work):
     if os.path.isfile(os.path.join(ext, "Catalogs", "Кат", "Ext", "ObjectModule.bsl")):
         if "ИзБазы" in read(os.path.join(ext, "Catalogs", "Кат", "Ext", "ObjectModule.bsl")):
             FAILURES.append("bma: base object module was copied")
+
+
+def test_inherited_code_props_and_subsystem_shell(work):
+    """v1.64-v1.66: code properties are inherited; a borrowed subsystem keeps <Content/>."""
+    src = build_source(work)
+    # A source catalog that declares all three code properties.
+    write(src, "Catalogs/Коды.xml",
+          HEAD + '<Catalog uuid="cccccccc-cccc-4ccc-8ccc-cccccccccccc"><InternalInfo/>'
+          "<Properties><Name>Коды</Name><CodeLength>12</CodeLength><CodeType>String</CodeType>"
+          "<CodeAllowedLength>Variable</CodeAllowedLength></Properties>"
+          "<ChildObjects/></Catalog>\n" + TAIL)
+    write(src, "Subsystems/Под.xml",
+          HEAD + '<Subsystem uuid="dddddddd-dddd-4ddd-8ddd-dddddddddddd"><InternalInfo/>'
+          "<Properties><Name>Под</Name><Content><xr:Item xsi:type=\"xr:MDObjectRef\">"
+          "Catalog.Коды</xr:Item></Content></Properties><ChildObjects/></Subsystem>\n" + TAIL)
+    write(src, "Configuration.xml", read(os.path.join(src, "Configuration.xml")).replace(
+        "<ChildObjects><Language>Русский</Language>",
+        "<ChildObjects><Language>Русский</Language><Catalog>Коды</Catalog>"
+        "<Subsystem>Под</Subsystem>"))
+    ext = build_ext(work, "codes")
+    for item in ("Catalog.Коды", "Subsystem.Под"):
+        rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Object", item)
+        if rc != 0:
+            FAILURES.append(f"inherit: {item} rc={rc}\n{out}")
+            return
+    catalog = read(os.path.join(ext, "Catalogs", "Коды.xml"))
+    for prop in ("<CodeLength>12</CodeLength>", "<CodeType>String</CodeType>",
+                 "<CodeAllowedLength>Variable</CodeAllowedLength>"):
+        if prop not in catalog:
+            FAILURES.append(f"inherit: code property {prop} was not carried")
+    # Platform order: after Owners / before the trailing block, and never before Name.
+    if "<CodeLength>" in catalog and catalog.index("<CodeLength>") < catalog.index("<Name>Коды</Name>"):
+        FAILURES.append("inherit: code properties precede Name")
+    subsystem = read(os.path.join(ext, "Subsystems", "Под.xml"))
+    if "<Content/>" not in subsystem:
+        FAILURES.append("inherit: borrowed subsystem has no empty <Content/>")
+    if "Catalog.Коды" in subsystem:
+        FAILURES.append("inherit: the source subsystem composition was copied")
+    props = subsystem.split("<Properties>")[1].split("</Properties>")[0]
+    if "<Content/>" in props and props.index("<Content/>") < props.index("<Name>"):
+        FAILURES.append("inherit: <Content/> is not last in Properties")
+
+
+def _nested_subsystem(uuid, name, children="", adopted=True):
+    belonging = ("<ObjectBelonging>Adopted</ObjectBelonging>"
+                 "<ExtendedConfigurationObject>" + uuid + "</ExtendedConfigurationObject>"
+                 if adopted else "")
+    return (HEAD + f'<Subsystem uuid="{uuid}"><InternalInfo/><Properties>{belonging}'
+            f"<Name>{name}</Name></Properties><ChildObjects>{children}"
+            "</ChildObjects></Subsystem>\n" + TAIL)
+
+
+def _nested_shell(uuid, name, children=""):
+    """A borrowed subsystem shell as the platform writes it (Content + CommandInterface)."""
+    return (HEAD + f'<Subsystem uuid="{uuid}"><InternalInfo>'
+            "<xr:PropertyState><xr:Property>CommandInterface</xr:Property>"
+            "<xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>"
+            f'<Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>{name}</Name>'
+            f"<ExtendedConfigurationObject>{uuid}</ExtendedConfigurationObject>"
+            f"<Content/></Properties><ChildObjects>{children}</ChildObjects></Subsystem>\n" + TAIL)
+
+
+def _nested_source(uuid, name, children=""):
+    return (HEAD + f'<Subsystem uuid="{uuid}"><Properties><Name>{name}</Name></Properties>'
+            f"<ChildObjects>{children}</ChildObjects></Subsystem>\n" + TAIL)
+
+
+def _build_nested_pair(work, ext_children, ext_names, src_children, src_names, tag):
+    """An extension and a source with the same top subsystem А and given children."""
+    src = os.path.join(work, f"src-{tag}")
+    ext = os.path.join(work, f"ext-{tag}")
+    top = "aaaaaaaa-0000-4000-8000-00000000000a"
+    write(ext, "Configuration.xml", cfg("<Subsystem>А</Subsystem>"))
+    write(ext, "Subsystems/А.xml", _nested_shell(top, "А", ext_children))
+    write(src, "Configuration.xml", cfg("<Subsystem>А</Subsystem>"))
+    write(src, "Subsystems/А.xml", _nested_source(top, "А", src_children))
+    for name, uuid, body in ext_names:
+        write(ext, f"Subsystems/А/Subsystems/{name}.xml",
+              _nested_subsystem(uuid, name, body))
+    for name, uuid, body in src_names:
+        write(src, f"Subsystems/А/Subsystems/{name}.xml", _nested_source(uuid, name, body))
+    return src, ext
+
+
+def test_nested_replaced_and_missing_parent(work):
+    """Same name, another uuid — REPLACED; a child without its parent file — a note."""
+    src, ext = _build_nested_pair(
+        work, "<Subsystem>Б</Subsystem><Subsystem>Одинокая</Subsystem>",
+        [("Б", "bbbbbbbb-0000-4000-8000-000000000002", ""),
+         ("Одинокая", "cccccccc-0000-4000-8000-000000000003", "")],
+        "<Subsystem>Б</Subsystem>", [("Б", "dddddddd-0000-4000-8000-000000000004", "")],
+        "replaced")
+    before = tree_digest(ext)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"nested replaced: rc={rc}\n{out}")
+        return
+    if "[REPLACED] Subsystem.А.Subsystem.Б" not in out:
+        FAILURES.append(f"nested replaced: no REPLACED row\n{out}")
+    if tree_digest(ext) != before:
+        FAILURES.append("nested replaced: a REPLACED object was written")
+    # A child whose parent descriptor is gone must be reported, not crash the run.
+    os.remove(os.path.join(ext, "Subsystems", "А.xml"))
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"nested missing parent: rc={rc}\n{out}")
+
+
+def test_nested_scope_object(work):
+    """-Object with a nested path actualizes only that chain."""
+    src, ext = _build_nested_pair(
+        work, "<Subsystem>Б</Subsystem><Subsystem>В</Subsystem>",
+        [("Б", "bbbbbbbb-0000-4000-8000-000000000002", ""),
+         ("В", "cccccccc-0000-4000-8000-000000000003", "")],
+        "<Subsystem>Б2</Subsystem><Subsystem>В2</Subsystem>",
+        [("Б2", "bbbbbbbb-0000-4000-8000-000000000002", ""),
+         ("В2", "cccccccc-0000-4000-8000-000000000003", "")], "scope")
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Subsystem.А.Subsystem.Б", "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"nested scope: rc={rc}\n{out}")
+        return
+    folder = os.path.join(ext, "Subsystems", "А", "Subsystems")
+    if not os.path.isfile(os.path.join(folder, "Б2.xml")):
+        FAILURES.append("nested scope: the requested chain was not renamed")
+    if not os.path.isfile(os.path.join(folder, "В.xml")):
+        FAILURES.append("nested scope: an out-of-scope subsystem was renamed")
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Subsystem.А.Subsystem.Нет", "-Check")
+    if rc != 0 or "NOT BORROWED" not in out:
+        FAILURES.append(f"nested scope missing: rc={rc} out={out}")
+
+
+def test_top_level_subsystem_shell_canon(work):
+    """v1.66: an old shell of a TOP-LEVEL borrowed subsystem is reported and repaired.
+
+    Canonical Actualize-BorrowedObject calls Update-SubsystemShellCanon for any Subsystem,
+    not only for a nested one: Check reports the gap, Actualize writes <Content/> and the
+    2.19+ CommandInterface state, and a repeat changes nothing.
+    """
+    u = "aaaaaaaa-0000-4000-8000-00000000000a"
+    src = os.path.join(work, "src-shell")
+    ext = os.path.join(work, "ext-shell")
+    write(src, "Configuration.xml", cfg("<Subsystem>А</Subsystem>"))
+    write(src, "Subsystems/А.xml", _nested_source(u, "А"))
+    write(ext, "Configuration.xml", cfg("<Subsystem>А</Subsystem>"))
+    old_shell = (HEAD + f'<Subsystem uuid="{u}"><InternalInfo/>'
+                 "<Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>А</Name>"
+                 f"<ExtendedConfigurationObject>{u}</ExtendedConfigurationObject>"
+                 "</Properties><ChildObjects/></Subsystem>\n" + TAIL)
+    write(ext, "Subsystems/А.xml", old_shell)
+    before = tree_digest(ext)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Check")
+    if rc != 0:
+        FAILURES.append(f"top shell check: rc={rc}\n{out}")
+        return
+    expect("top shell check", out, present=["old shell: missing <Content/>, PropertyState "
+                                            "(repair with -Actualize)"])
+    if tree_digest(ext) != before:
+        FAILURES.append("top shell check: the read-only -Check changed the extension")
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"top shell actualize: rc={rc}\n{out}")
+        return
+    text = read(os.path.join(ext, "Subsystems", "А.xml"))
+    if "<Content/>" not in text or "<xr:Property>CommandInterface</xr:Property>" not in text:
+        FAILURES.append("top shell actualize: <Content/> or CommandInterface was not added")
+    digest = tree_digest(ext)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0 or tree_digest(ext) != digest:
+        FAILURES.append(f"top shell actualize: a repeat changed the tree (rc={rc})\n{out}")
+
+
+def test_multi_scope_never_edits_out_of_scope(work):
+    """Two narrow scopes form a union: a drifting element outside it is not touched.
+
+    Canonical processes each -Object item on its own, so a tabular-section column that
+    drifts is edited only when an item names it (or names its tabular section / the
+    whole object) — never because another item for the same object was requested.
+    """
+    src = build_source(work)
+    ext = build_ext(work, "multiscope")
+    run("-ExtensionPath", ext, "-ConfigPath", src, "-Object", "Catalog.Кат")
+    run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    obj = os.path.join(ext, "Catalogs", "Кат.xml")
+
+    def column_type():
+        text = read(obj)
+        start = text.index("<Name>Цена</Name>")
+        return "xs:integer" if "xs:integer" in text[start:start + 400] else "xs:decimal"
+
+    def attribute_type(name):
+        text = read(obj)
+        start = text.index(f"<Name>{name}</Name>")
+        return "xs:boolean" if "xs:boolean" in text[start:start + 400] else "xs:string"
+
+    # Both an attribute and the tabular-section column drift in the source.
+    src_text = read(os.path.join(src, "Catalogs", "Кат.xml"))
+    src_text = src_text.replace("<Type><v8:Type>xs:string</v8:Type></Type>",
+                                "<Type><v8:Type>xs:boolean</v8:Type></Type>", 1)
+    src_text = src_text.replace("<Type><v8:Type>xs:decimal</v8:Type></Type>",
+                                "<Type><v8:Type>xs:integer</v8:Type></Type>", 1)
+    write(src, "Catalogs/Кат.xml", src_text)
+    if column_type() != "xs:decimal":
+        FAILURES.append("multiscope: the fixture did not start with a decimal column")
+
+    # Two attribute scopes: the column must stay as it is.
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Catalog.Кат.Attribute.Свойство;;Catalog.Кат.Attribute.Ссылка",
+                  "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"multiscope: rc={rc}\n{out}")
+        return
+    if attribute_type("Свойство") != "xs:boolean":
+        FAILURES.append("multiscope: the scoped attribute was not refreshed")
+    if column_type() != "xs:decimal":
+        FAILURES.append("multiscope: an out-of-scope column was edited")
+
+    # A tabular-section column scope refreshes exactly that column.
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Catalog.Кат.TabularSection.Товары.Attribute.Цена", "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"multiscope column: rc={rc}\n{out}")
+        return
+    if column_type() != "xs:integer":
+        FAILURES.append("multiscope column: the scoped column was not refreshed")
+
+
+def test_nested_two_chains_with_ancestor_rename(work):
+    """Two -Object chains; the ancestor and both children are renamed in the source.
+
+    Canonical: root renames happen before the item list is processed, an item is
+    converted after earlier renames (Convert-NestedItemName), and a nested chain is
+    actualized under its current path. Check is read-only, Apply never touches the
+    source, both children keep their own link, and a repeat changes nothing.
+    """
+    u_top = "aaaaaaaa-0000-4000-8000-00000000000a"
+    u_b = "bbbbbbbb-0000-4000-8000-000000000002"
+    u_v = "cccccccc-0000-4000-8000-000000000003"
+    src, ext = _build_nested_pair(
+        work, "<Subsystem>Б</Subsystem><Subsystem>В</Subsystem>",
+        [("Б", u_b, ""), ("В", u_v, "")],
+        "<Subsystem>Б2</Subsystem><Subsystem>В2</Subsystem>",
+        [("Б2", u_b, ""), ("В2", u_v, "")], "two")
+    # Rename the shared ancestor in the source: А -> А2 (file and directory).
+    os.replace(os.path.join(src, "Subsystems", "А.xml"),
+               os.path.join(src, "Subsystems", "А2.xml"))
+    write(src, "Subsystems/А2.xml", _nested_source(u_top, "А2",
+                                                   "<Subsystem>Б2</Subsystem>"
+                                                   "<Subsystem>В2</Subsystem>"))
+    os.replace(os.path.join(src, "Subsystems", "А"), os.path.join(src, "Subsystems", "А2"))
+    write(src, "Configuration.xml", cfg("<Subsystem>А2</Subsystem>"))
+    os.makedirs(os.path.join(ext, "Subsystems", "А", "Subsystems"), exist_ok=True)
+    src_digest = tree_digest(src)
+
+    before = tree_digest(ext)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Subsystem.А.Subsystem.Б;;Subsystem.А.Subsystem.В", "-Check")
+    if rc != 0:
+        FAILURES.append(f"two-chain check: rc={rc}\n{out}")
+        return
+    if tree_digest(ext) != before:
+        FAILURES.append("two-chain check: the read-only -Check changed the extension")
+
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Subsystem.А.Subsystem.Б;;Subsystem.А.Subsystem.В", "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"two-chain actualize: rc={rc}\n{out}")
+        return
+    if tree_digest(src) != src_digest:
+        FAILURES.append("two-chain actualize: the source tree was modified")
+    root = os.path.join(ext, "Subsystems")
+    top = os.path.join(root, "А2.xml")
+    leaf_b = os.path.join(root, "А2", "Subsystems", "Б2.xml")
+    leaf_v = os.path.join(root, "А2", "Subsystems", "В2.xml")
+    for path, want in ((top, u_top), (leaf_b, u_b), (leaf_v, u_v)):
+        if not os.path.isfile(path):
+            FAILURES.append(f"two-chain actualize: missing {os.path.relpath(path, ext)}")
+            continue
+        text = read(path)
+        if want not in text:
+            FAILURES.append(f"two-chain actualize: link {want} lost in "
+                            f"{os.path.relpath(path, ext)}")
+    if os.path.isdir(os.path.join(root, "А")):
+        FAILURES.append("two-chain actualize: the old ancestor directory stayed")
+    if "<Subsystem>А2</Subsystem>" not in read(os.path.join(ext, "Configuration.xml")):
+        FAILURES.append("two-chain actualize: the ancestor is not registered in "
+                        "Configuration.xml")
+    parent_records = re.findall(r"<Subsystem>([^<]+)</Subsystem>",
+                                read(top))
+    if sorted(parent_records) != ["Б2", "В2"]:
+        FAILURES.append(f"two-chain actualize: parent ChildObjects holds {parent_records}")
+
+    digest = tree_digest(ext)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Subsystem.А2.Subsystem.Б2;;Subsystem.А2.Subsystem.В2", "-Actualize")
+    if rc != 0 or tree_digest(ext) != digest:
+        FAILURES.append(f"two-chain actualize: a repeat changed the tree (rc={rc})\n{out}")
+    if len([n for n in os.listdir(os.path.join(root, "А2", "Subsystems"))
+            if "__swap_" in n]):
+        FAILURES.append("two-chain actualize: a temporary name stayed on disk")
+
+
+def test_nested_scoped_name_swap(work):
+    """A swap triggered by one scoped chain must not leave the other on a temp name."""
+    u1 = "11111111-0000-4000-8000-000000000001"
+    u2 = "22222222-0000-4000-8000-000000000002"
+    src, ext = _build_nested_pair(
+        work, "<Subsystem>Б</Subsystem><Subsystem>В</Subsystem>",
+        [("Б", u1, ""), ("В", u2, "")],
+        "<Subsystem>В</Subsystem><Subsystem>Б</Subsystem>",
+        [("В", u1, ""), ("Б", u2, "")], "scoped-swap")
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Subsystem.А.Subsystem.Б", "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"scoped swap: rc={rc}\n{out}")
+        return
+    folder = os.path.join(ext, "Subsystems", "А", "Subsystems")
+    for name, uuid in (("Б", u2), ("В", u1)):
+        path = os.path.join(folder, f"{name}.xml")
+        if not os.path.isfile(path):
+            FAILURES.append(f"scoped swap: {name}.xml is missing")
+            continue
+        text = read(path)
+        if f"<Name>{name}</Name>" not in text or uuid not in text:
+            FAILURES.append(f"scoped swap: {name}.xml has the wrong name or link")
+    leftovers = [n for n in os.listdir(folder) if "__swap_" in n]
+    if leftovers:
+        FAILURES.append(f"scoped swap: a temporary name stayed on disk: {leftovers}")
+    records = re.findall(r"<Subsystem>([^<]+)</Subsystem>",
+                         read(os.path.join(ext, "Subsystems", "А.xml")))
+    if sorted(records) != ["Б", "В"]:
+        FAILURES.append(f"scoped swap: parent ChildObjects holds {records}")
+
+
+def test_nested_actualize_check_is_readonly(work):
+    """-Check on a renamed nested subsystem and an old shell writes nothing."""
+    src, ext = _build_nested_pair(
+        work, "<Subsystem>Б</Subsystem>", [("Б", "bbbbbbbb-0000-4000-8000-000000000002", "")],
+        "<Subsystem>Б2</Subsystem>", [("Б2", "bbbbbbbb-0000-4000-8000-000000000002", "")],
+        "check-ro")
+    before = tree_digest(ext)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Check")
+    if rc != 0:
+        FAILURES.append(f"nested check: rc={rc}\n{out}")
+        return
+    expect("nested check", out, present=["renamed in the source: Subsystem.А.Subsystem.Б -> "
+                                         "Subsystem.А.Subsystem.Б2",
+                                         "old shell: missing <Content/>"])
+    if tree_digest(ext) != before:
+        FAILURES.append("nested check: the read-only -Check changed the extension")
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"nested actualize: rc={rc}\n{out}")
+        return
+    leaf = os.path.join(ext, "Subsystems", "А", "Subsystems", "Б2.xml")
+    if not os.path.isfile(leaf):
+        FAILURES.append("nested actualize: the renamed leaf is missing")
+        return
+    if os.path.isfile(os.path.join(ext, "Subsystems", "А", "Subsystems", "Б.xml")):
+        FAILURES.append("nested actualize: the old leaf name is still on disk")
+    expect("nested actualize leaf", read(leaf), present=["<Name>Б2</Name>", "<Content/>",
+                                                        "<xr:Property>CommandInterface"])
+    if "<Subsystem>Б2</Subsystem>" not in read(os.path.join(ext, "Subsystems", "А.xml")):
+        FAILURES.append("nested actualize: the parent ChildObjects was not renamed")
+    # A second run is idempotent.
+    digest = tree_digest(ext)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0 or tree_digest(ext) != digest:
+        FAILURES.append(f"nested actualize: a repeat changed the tree (rc={rc})\n{out}")
+
+
+def test_nested_duplicate_link_is_refused(work):
+    """Two borrowed subsystems on one source object under different parents: no apply."""
+    src, ext = _build_nested_pair(
+        work, "<Subsystem>Б</Subsystem><Subsystem>Другой</Subsystem>",
+        [("Б", "bbbbbbbb-0000-4000-8000-000000000002", ""),
+         ("Другой", "bbbbbbbb-0000-4000-8000-000000000002", "")],
+        "<Subsystem>Б</Subsystem>", [("Б", "bbbbbbbb-0000-4000-8000-000000000002", "")],
+        "dup")
+    before = tree_digest(ext)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"nested dup: rc={rc}\n{out}")
+        return
+    if "DUPLICATE LINK" not in out:
+        FAILURES.append(f"nested dup: no DUPLICATE LINK row\n{out}")
+    if tree_digest(ext) != before:
+        FAILURES.append("nested dup: the duplicate-link refusal wrote to the extension")
+
+
+def test_nested_name_swap(work):
+    """Names swapped in the source: both objects keep their GUID and swap names."""
+    u1 = "11111111-0000-4000-8000-000000000001"
+    u2 = "22222222-0000-4000-8000-000000000002"
+    src, ext = _build_nested_pair(
+        work, "<Subsystem>Б</Subsystem><Subsystem>В</Subsystem>",
+        [("Б", u1, ""), ("В", u2, "")],
+        "<Subsystem>В</Subsystem><Subsystem>Б</Subsystem>",
+        [("В", u1, ""), ("Б", u2, "")], "swap")
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"nested swap: rc={rc}\n{out}")
+        return
+    folder = os.path.join(ext, "Subsystems", "А", "Subsystems")
+    for name, uuid in (("Б", u2), ("В", u1)):
+        path = os.path.join(folder, f"{name}.xml")
+        if not os.path.isfile(path):
+            FAILURES.append(f"nested swap: {name}.xml is missing")
+            continue
+        text = read(path)
+        if f"<Name>{name}</Name>" not in text or uuid not in text:
+            FAILURES.append(f"nested swap: {name}.xml has the wrong name or link")
+    leftovers = [n for n in os.listdir(folder) if "__swap_" in n]
+    if leftovers:
+        FAILURES.append(f"nested swap: a temporary name stayed on disk: {leftovers}")
+    records = re.findall(r"<Subsystem>([^<]+)</Subsystem>", read(
+        os.path.join(ext, "Subsystems", "А.xml")))
+    if sorted(records) != ["Б", "В"]:
+        FAILURES.append(f"nested swap: parent ChildObjects holds {records}")
+
+
+def test_nested_shell_canon_respects_format(work):
+    """An old 2.17 shell gets <Content/> but no PropertyState (2.19+ only)."""
+    src, ext = _build_nested_pair(
+        work, "<Subsystem>Б</Subsystem>", [("Б", "bbbbbbbb-0000-4000-8000-000000000002", "")],
+        "<Subsystem>Б</Subsystem>", [("Б", "bbbbbbbb-0000-4000-8000-000000000002", "")],
+        "canon")
+    old_leaf = (HEAD.replace('version="2.20"', 'version="2.17"')
+                + '<Subsystem uuid="bbbbbbbb-0000-4000-8000-000000000002"><InternalInfo/>'
+                "<Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>Б</Name>"
+                "<ExtendedConfigurationObject>bbbbbbbb-0000-4000-8000-000000000002"
+                "</ExtendedConfigurationObject></Properties><ChildObjects/></Subsystem>\n" + TAIL)
+    write(ext, "Subsystems/А/Subsystems/Б.xml", old_leaf)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Actualize")
+    if rc != 0:
+        FAILURES.append(f"nested canon: rc={rc}\n{out}")
+        return
+    text = read(os.path.join(ext, "Subsystems", "А", "Subsystems", "Б.xml"))
+    if "<Content/>" not in text:
+        FAILURES.append("nested canon: <Content/> was not added")
+    if "CommandInterface" in text:
+        FAILURES.append("nested canon: PropertyState was added to a 2.17 dump")
+
+
+def test_nested_subsystem_chain(work):
+    """v1.66/v1.69: Subsystem.A.Subsystem.B — ancestors as shells, every level registered."""
+    src = build_source(work)
+    write(src, "Subsystems/Верх.xml",
+          HEAD + '<Subsystem uuid="eeeeeeee-0000-4000-8000-000000000001"><Properties>'
+          "<Name>Верх</Name></Properties><ChildObjects><Subsystem>Низ</Subsystem>"
+          "</ChildObjects></Subsystem>\n" + TAIL)
+    write(src, "Subsystems/Верх/Subsystems/Низ.xml",
+          HEAD + '<Subsystem uuid="ffffffff-0000-4000-8000-000000000002"><Properties>'
+          "<Name>Низ</Name></Properties><ChildObjects/></Subsystem>\n" + TAIL)
+    write(src, "Configuration.xml", read(os.path.join(src, "Configuration.xml")).replace(
+        "<ChildObjects><Language>Русский</Language>",
+        "<ChildObjects><Language>Русский</Language><Subsystem>Верх</Subsystem>"))
+    ext = build_ext(work, "chain")
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Subsystem.Верх.Subsystem.Низ")
+    if rc != 0:
+        FAILURES.append(f"chain: rc={rc}\n{out}")
+        return
+    top = os.path.join(ext, "Subsystems", "Верх.xml")
+    leaf = os.path.join(ext, "Subsystems", "Верх", "Subsystems", "Низ.xml")
+    for path in (top, leaf):
+        if not os.path.isfile(path):
+            FAILURES.append(f"chain: file not created: {path}")
+            return
+    expect("chain top", read(top), present=[
+        "<Name>Верх</Name>", "<ObjectBelonging>Adopted</ObjectBelonging>", "<Content/>"])
+    expect("chain leaf", read(leaf), present=[
+        "<Name>Низ</Name>", "<ObjectBelonging>Adopted</ObjectBelonging>"])
+    cfg_text = read(os.path.join(ext, "Configuration.xml"))
+    if "<Subsystem>Верх</Subsystem>" not in cfg_text:
+        FAILURES.append("chain: the top subsystem is not registered in Configuration.xml")
+    if "<Subsystem>Низ</Subsystem>" not in read(top):
+        FAILURES.append("chain: the leaf is not registered in its parent ChildObjects")
+    # The `A.B` shorthand resolves to the same chain; a repeat is a no-op.
+    before = read(leaf)
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src, "-Object", "Subsystem.Верх.Низ")
+    if rc != 0:
+        FAILURES.append(f"chain shorthand: rc={rc}\n{out}")
+    if read(leaf) != before:
+        FAILURES.append("chain: a repeated borrow rewrote the leaf")
+    # A missing parent level in the source is refused before any write.
+    rc, out = run("-ExtensionPath", ext, "-ConfigPath", src,
+                  "-Object", "Subsystem.Нет.Subsystem.Низ")
+    if rc == 0:
+        FAILURES.append("chain: a missing source level was not refused")
 
 
 def test_reborrow_preserves(work):
@@ -2862,6 +3366,18 @@ def main():
     work = tempfile.mkdtemp(prefix="cfe-borrow-up-")
     try:
         test_borrow_main_attribute(work)
+        test_inherited_code_props_and_subsystem_shell(work)
+        test_nested_subsystem_chain(work)
+        test_nested_two_chains_with_ancestor_rename(work)
+        test_top_level_subsystem_shell_canon(work)
+        test_multi_scope_never_edits_out_of_scope(work)
+        test_nested_scoped_name_swap(work)
+        test_nested_actualize_check_is_readonly(work)
+        test_nested_duplicate_link_is_refused(work)
+        test_nested_name_swap(work)
+        test_nested_shell_canon_respects_format(work)
+        test_nested_replaced_and_missing_parent(work)
+        test_nested_scope_object(work)
         test_reborrow_preserves(work)
         test_guard(work)
         test_form_links(work)

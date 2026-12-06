@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# skd-compile v1.146 — Compile 1C DCS from JSON
+# skd-compile v1.149 — Compile 1C DCS from JSON
+# v1.147-v1.149: <role> children in XSD DataSetFieldRole order, orderExpression keys
+# taken out of roleExtras, dataSetLink/parameter children in XSD order, itemsViewMode
+# on a table/chart warned and skipped, additionalProperties key checked as xs:NMTOKEN
+# with scalar-only values.
 # Local: support guard reads .dev.env SUPPORT_GUARD first and fails closed on an unreadable
 #   Ext/ParentConfigurations.bin (see the guard block below).
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
@@ -466,6 +470,23 @@ def emit_single_value_type(lines, type_str, indent):
 
 # --- Field shorthand parser ---
 
+def test_nm_token(value):
+    """xs:NMTOKEN within the canon's bounds: Unicode letters/digits and . - _ : only.
+
+    XML NameChar is wider (combining marks, U+203F); the canon deliberately does not
+    accept those, and neither does this port.
+    """
+    if not value:
+        return False
+    for ch in value:
+        if ch.isalpha() or ch.isdigit():
+            continue
+        if ch in '.-_:':
+            continue
+        return False
+    return True
+
+
 def parse_field_shorthand(s):
     result = {
         'dataPath': '', 'field': '', 'title': '', 'type': '',
@@ -498,6 +519,20 @@ def parse_field_shorthand(s):
         result['type'] = resolve_type_str(parts[1].strip())
     else:
         result['dataPath'] = s
+
+    # orderExpression fields are not <role> children: expression/orderType/autoOrder
+    # from the shorthand go to orderExpression (v1.149); orderType/autoOrder without
+    # an expression are ignored with the canon's warning.
+    oe = {}
+    for key in ('expression', 'orderType', 'autoOrder'):
+        if key in result['roleExtras']:
+            oe[key] = result['roleExtras'].pop(key)
+    if oe:
+        if 'expression' in oe:
+            result['orderExpression'] = oe
+        else:
+            print(f'[WARN] Field "{result["dataPath"]}": orderType/autoOrder ignored — '
+                  f'orderExpression needs expression')
 
     result['field'] = result['dataPath']
     return result
@@ -1075,22 +1110,35 @@ def emit_field(lines, field_def, indent):
                 lines.append(f'{indent}\t\t<{xml_name}>true</{xml_name}>')
         lines.append(f'{indent}\t</attributeUseRestriction>')
 
-    # Role
+    # Role — children in the XSD DataSetFieldRole order, not in DSL input order.
+    # The platform reorders them the same way (measured on 8.3.24/8.3.27/8.5.1) and
+    # rejects names outside that XSD.
+    role_order = ('periodNumber', 'periodType', 'dimension', 'parentDimension', 'account',
+                  'accountTypeExpression', 'balance', 'balanceGroupName', 'balanceType',
+                  'accountingBalanceType', 'accountField', 'ignoreNullValues', 'required',
+                  'dimensionAttribute', 'isMain')
     extras = f.get('roleExtras') or {}
     has_extras = len(extras) > 0
     if (f.get('roles') and len(f['roles']) > 0) or has_extras:
-        lines.append(f'{indent}\t<role>')
+        role_map = {}
         for role in f.get('roles', []):
             if role == 'period':
-                # @period — sugar для periodNumber=1 + periodType=Main; extras могут переопределить.
-                if 'periodNumber' not in extras:
-                    lines.append(f'{indent}\t\t<dcscom:periodNumber>1</dcscom:periodNumber>')
-                if 'periodType' not in extras:
-                    lines.append(f'{indent}\t\t<dcscom:periodType>Main</dcscom:periodType>')
+                # @period — sugar for periodNumber=1 + periodType=Main; extras override below.
+                role_map.setdefault('periodNumber', '1')
+                role_map.setdefault('periodType', 'Main')
             else:
-                lines.append(f'{indent}\t\t<dcscom:{role}>true</dcscom:{role}>')
+                role_map.setdefault(role, 'true')
         for k, v in extras.items():
-            lines.append(f'{indent}\t\t<dcscom:{k}>{esc_xml_text(str(v))}</dcscom:{k}>')
+            role_map[k] = str(v)
+        lines.append(f'{indent}\t<role>')
+        emitted = set()
+        for key in role_order:
+            if key in role_map:
+                lines.append(f'{indent}\t\t<dcscom:{key}>{esc_xml_text(role_map[key])}</dcscom:{key}>')
+                emitted.add(key)
+        for key, value in role_map.items():
+            if key not in emitted:
+                lines.append(f'{indent}\t\t<dcscom:{key}>{esc_xml_text(value)}</dcscom:{key}>')
         lines.append(f'{indent}\t</role>')
 
     # PresentationExpression
@@ -1209,10 +1257,11 @@ def emit_data_set_links(lines, defn):
             lines.append(f'\t\t<parameter>{esc_xml_text(str(link["parameter"]))}</parameter>')
         if link.get('parameterListAllowed'):
             lines.append('\t\t<parameterListAllowed>true</parameterListAllowed>')
-        if link.get('startExpression') is not None:
-            lines.append(f'\t\t<startExpression>{esc_xml_text(str(link["startExpression"]))}</startExpression>')
+        # XSD DataSetLink order: linkConditionExpression, then startExpression.
         if link.get('linkConditionExpression') is not None:
             lines.append(f'\t\t<linkConditionExpression>{esc_xml_text(str(link["linkConditionExpression"]))}</linkConditionExpression>')
+        if link.get('startExpression') is not None:
+            lines.append(f'\t\t<startExpression>{esc_xml_text(str(link["startExpression"]))}</startExpression>')
         lines.append('\t</dataSetLink>')
 
 
@@ -1495,20 +1544,22 @@ def emit_single_param(lines, p, parsed):
     if parsed.get('hidden'):
         parsed['availableAsField'] = False
 
-    # AvailableAsField
-    if not get_dsl_bool(parsed, ['availableAsField'], True):
-        lines.append('\t\t<availableAsField>false</availableAsField>')
+    # AvailableValues — after expression, before valueListAllowed/availableAsField
+    # (XSD Parameter order, v1.149).
+    if p is not None and not isinstance(p, str) and p.get('availableValues'):
+        for av in p['availableValues']:
+            emit_available_value(lines, av, '\t\t', parsed.get('type', ''), True)
 
     # ValueListAllowed
     if parsed.get('valueListAllowed'):
         lines.append('\t\t<valueListAllowed>true</valueListAllowed>')
 
-    # AvailableValues
-    if p is not None and not isinstance(p, str) and p.get('availableValues'):
-        for av in p['availableValues']:
-            emit_available_value(lines, av, '\t\t', parsed.get('type', ''), True)
+    # AvailableAsField
+    if not get_dsl_bool(parsed, ['availableAsField'], True):
+        lines.append('\t\t<availableAsField>false</availableAsField>')
 
-    # InputParameters на параметре (ФорматРедактирования и т.п.)
+    # InputParameters on a parameter (ФорматРедактирования etc.) — before
+    # denyIncompleteValues/use (XSD Parameter order, v1.149).
     if p is not None and not isinstance(p, str) and p.get('inputParameters'):
         emit_input_parameters(lines, p['inputParameters'], '\t\t')
 
@@ -2878,7 +2929,13 @@ def emit_structure_item(lines, item, indent, short_group=False):
             lines.append(f'{indent}\t<dcsset:columnsViewMode>{esc_xml_text(str(item["columnsViewMode"]))}</dcsset:columnsViewMode>')
         if item.get('rowsViewMode'):
             lines.append(f'{indent}\t<dcsset:rowsViewMode>{esc_xml_text(str(item["rowsViewMode"]))}</dcsset:rowsViewMode>')
-        # viewMode / userSettingID / userSettingPresentation / itemsViewMode на самой таблице
+        if item.get('itemsViewMode'):
+            # A local name for the warning: nested same-quote f-strings are 3.12+ only.
+            item_label = item.get('name', '')
+            print(f'[WARN] Structure item "{item_label}": itemsViewMode is not allowed on a '
+                  f'table and was ignored')
+        # viewMode / userSettingID / userSettingPresentation on the table itself
+        # (itemsViewMode is not allowed there by the XSD)
         if item.get('viewMode'):
             lines.append(f'{indent}\t<dcsset:viewMode>{esc_xml_text(str(item["viewMode"]))}</dcsset:viewMode>')
         if item.get('userSettingID'):
@@ -2886,8 +2943,6 @@ def emit_structure_item(lines, item, indent, short_group=False):
             lines.append(f'{indent}\t<dcsset:userSettingID>{esc_xml_text(gid)}</dcsset:userSettingID>')
         if item.get('userSettingPresentation'):
             emit_mltext(lines, f'{indent}\t', 'dcsset:userSettingPresentation', item['userSettingPresentation'])
-        if item.get('itemsViewMode'):
-            lines.append(f'{indent}\t<dcsset:itemsViewMode>{esc_xml_text(str(item["itemsViewMode"]))}</dcsset:itemsViewMode>')
 
         lines.append(f'{indent}</dcsset:item>')
 
@@ -2932,7 +2987,12 @@ def emit_structure_item(lines, item, indent, short_group=False):
             lines.append(f'{indent}\t<dcsset:pointsViewMode>{esc_xml_text(str(item["pointsViewMode"]))}</dcsset:pointsViewMode>')
         if item.get('seriesViewMode'):
             lines.append(f'{indent}\t<dcsset:seriesViewMode>{esc_xml_text(str(item["seriesViewMode"]))}</dcsset:seriesViewMode>')
-        # viewMode / userSettingID / userSettingPresentation / itemsViewMode на самой диаграмме
+        if item.get('itemsViewMode'):
+            item_label = item.get('name', '')
+            print(f'[WARN] Structure item "{item_label}": itemsViewMode is not allowed on a '
+                  f'chart and was ignored')
+        # viewMode / userSettingID / userSettingPresentation on the chart itself
+        # (itemsViewMode is not allowed there by the XSD)
         if item.get('viewMode'):
             lines.append(f'{indent}\t<dcsset:viewMode>{esc_xml_text(str(item["viewMode"]))}</dcsset:viewMode>')
         if item.get('userSettingID'):
@@ -2940,8 +3000,6 @@ def emit_structure_item(lines, item, indent, short_group=False):
             lines.append(f'{indent}\t<dcsset:userSettingID>{esc_xml_text(gid)}</dcsset:userSettingID>')
         if item.get('userSettingPresentation'):
             emit_mltext(lines, f'{indent}\t', 'dcsset:userSettingPresentation', item['userSettingPresentation'])
-        if item.get('itemsViewMode'):
-            lines.append(f'{indent}\t<dcsset:itemsViewMode>{esc_xml_text(str(item["itemsViewMode"]))}</dcsset:itemsViewMode>')
 
         lines.append(f'{indent}</dcsset:item>')
 
@@ -3083,12 +3141,33 @@ def emit_settings_variants(lines, defn):
         if s.get('itemsViewMode'):
             lines.append(f'\t\t\t<dcsset:itemsViewMode>{esc_xml_text(str(s["itemsViewMode"]))}</dcsset:itemsViewMode>')
 
-        # <dcsset:additionalProperties> — key/value свойства варианта
-        if s.get('additionalProperties'):
+        # <dcsset:additionalProperties> — key/value properties of the variant
+        additional = s.get('additionalProperties') or {}
+        if additional:
             lines.append('\t\t\t<dcsset:additionalProperties>')
-            for k, v in s['additionalProperties'].items():
-                lines.append(f'\t\t\t\t<v8:Property name="{esc_xml_text(str(k))}">')
-                lines.append(f'\t\t\t\t\t<v8:Value xsi:type="xs:string">{esc_xml_text(str(v))}</v8:Value>')
+            for key, raw_value in additional.items():
+                # @name is xs:NMTOKEN: the platform silently drops an invalid key on
+                # load (v1.149), so it is a refusal here, before any write.
+                shown = json.dumps(str(key), ensure_ascii=False)
+                if not test_nm_token(str(key)):
+                    print(f'[ERROR] additionalProperties: key {shown} is not a valid NMTOKEN; '
+                          f'allowed: letters, digits, \'.\', \'-\', \'_\', \':\'',
+                          file=sys.stderr)
+                    sys.exit(1)
+                if raw_value is None:
+                    value_text = ''
+                elif isinstance(raw_value, str):
+                    value_text = raw_value
+                elif isinstance(raw_value, bool):
+                    value_text = 'True' if raw_value else 'False'
+                elif isinstance(raw_value, (int, float)):
+                    value_text = str(raw_value)
+                else:
+                    print(f'[ERROR] additionalProperties: value for key {shown} must be a '
+                          f'scalar (string, number, boolean or null)', file=sys.stderr)
+                    sys.exit(1)
+                lines.append(f'\t\t\t\t<v8:Property name="{esc_xml_text(str(key))}">')
+                lines.append(f'\t\t\t\t\t<v8:Value xsi:type="xs:string">{esc_xml_text(value_text)}</v8:Value>')
                 lines.append('\t\t\t\t</v8:Property>')
             lines.append('\t\t\t</dcsset:additionalProperties>')
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-# role-edit v1.12 — Edit existing 1C role rights in place
+# role-edit v1.13 — Edit existing 1C role rights in place
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
-# Synced with role-edit.ps1 v1.12 (upstream 4a8f523): in-place rights/RLS/templates/flags
+# Synced with role-edit.ps1 v1.13 (upstream 7e66636): the shared canon lookup now translates
+#        only Type positions of an address and matches synonyms/English names in any case
+#        (names that look like a type are never rewritten); plus in-place rights/RLS/templates/flags
 # and role metadata editing, the measured rights closure and cascade, canonical order of
 # rights and objects, the role-default dropping rule, service-root expansion, the
 # definition-file batch, and an XML write that keeps BOM / EOL / final newline.

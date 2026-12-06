@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# cf-edit v1.37 — Edit 1C configuration root (Configuration.xml)
+# cf-edit v1.38 — Edit 1C configuration root (Configuration.xml)
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
-# Synced with cf-edit.ps1 v1.37 (upstream 4a8f523): the sort-childObjects operation,
+# Synced with cf-edit.ps1 v1.38 (upstream 7e66636): the sort-childObjects operation,
 #        the 46-type canonical order (PaletteColor / ExternalDataSource), lenient type
 #        names (plural folder and Russian forms), the lenient DSL boolean reader, the
 #        newObjectPosition choice (end / byName), JSON input diagnostics, the OneColumn
@@ -12,6 +12,8 @@
 #        non-zero validator exit is the run's exit code.
 # Local: keeps the target file's line endings and adds no "&#13;" when it rewrites
 #        an existing XML file (tools/_shared/xml_eol.py).
+# Upstream v1.38 changes only the nested PowerShell launch (`-ExecutionPolicy Bypass`);
+#        this peer calls the sibling .py validator directly, so its behaviour is unchanged.
 
 import argparse
 import functools

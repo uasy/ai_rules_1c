@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-# cfe-transfer — Python port of cfe-transfer.ps1 v1.61
+# cfe-transfer — Python port of cfe-transfer.ps1 v1.62
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# v1.62 upstream delta: `-ExecutionPolicy Bypass` on the nested PowerShell validator launches only;
+# this peer runs the Python validators directly, so no behaviour changes. No PowerShell runtime and
+# no 1C platform run are claimed for this port.
 #
 # -Mode check over object metadata, BSL modules and form changes:
 #   * own object presence in the configuration (any kind);
