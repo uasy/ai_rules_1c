@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# add-template v1.30 — Add template to 1C object
+# add-template v1.31 — Add template to 1C object
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 # Synced with add-template.ps1 v1.30 (upstream 4a8f523): -Lang and a page-per-language HTML
 #        template (descriptor Ext/Template.xml + Ext/Template/<lang>.html, never overwriting
@@ -543,12 +543,11 @@ def main():
     elif template_type == "Text":
         body_text = ""
     elif template_type == "SpreadsheetDocument":
+        # Canonical (add-template.ps1 v1.31): the empty template is the self-closing
+        # <document> the platform writes on export (8.3.24 and 8.5.1).
         body_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<SpreadsheetDocument xmlns="http://v8.1c.ru/spreadsheet/document"'
-            ' xmlns:ss="http://v8.1c.ru/spreadsheet/document"'
-            ' xmlns:v8="http://v8.1c.ru/8.1/data/core"'
-            ' xmlns:xs="http://www.w3.org/2001/XMLSchema"/>'
+            '<document xmlns="http://v8.1c.ru/8.2/data/spreadsheet"/>'
         )
     elif template_type == "BinaryData":
         body_text = None

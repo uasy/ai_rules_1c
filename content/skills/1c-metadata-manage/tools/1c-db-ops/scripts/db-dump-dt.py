@@ -126,6 +126,7 @@ def _is_absolute(p):
 def resolve_infobase_path(path):
     """A relative -InfoBasePath is relative to the project root; the platform always gets
     an absolute path (ibcmd would resolve a relative --db-path from its --data directory)."""
+    path = platform_args.clean_infobase_path(path, "-InfoBasePath")
     if not path:
         return path
     if not _is_absolute(path):

@@ -323,6 +323,21 @@ class HelpTemplateSupportUpstreamRegression(unittest.TestCase):
                          read_bytes(object_dir / "Templates" / "Макет1" / "Ext" / "Template.txt"),
                          "the empty text body is the BOM only, as WriteAllText writes it")
 
+    def test_add_template_empty_sheet_uses_the_canonical_document_root(self):
+        """Upstream b02dde9 (template-add v1.31): an empty spreadsheet template is the
+        self-closing <document> in the spreadsheet namespace, not the legacy
+        <SpreadsheetDocument> pair the platform no longer writes on export."""
+        descriptor, object_dir = write_object(self.project)
+        run = run_tool(TEMPLATE, "add-template.py", "-ObjectName", "Catalogs/Товары",
+                       "-TemplateName", "Таблица", "-TemplateType", "SpreadsheetDocument",
+                       "-SrcDir", self.project / "src", cwd=self.project)
+        self.assertEqual(0, run.returncode, run.stderr)
+        body = read_bytes(object_dir / "Templates" / "Таблица" / "Ext" / "Template.xml")
+        text = body.decode("utf-8-sig")
+        self.assertIn('<document xmlns="http://v8.1c.ru/8.2/data/spreadsheet"/>', text)
+        self.assertNotIn("<SpreadsheetDocument", text)
+        self.assertTrue(body.startswith(b"\xef\xbb\xbf"), "the body lost its UTF-8 BOM")
+
     def test_add_template_html_uses_descriptor_plus_page(self):
         descriptor, object_dir = write_object(self.project, version="2.21")
         run = run_tool(TEMPLATE, "add-template.py", "-ObjectName", "Catalogs/Товары",

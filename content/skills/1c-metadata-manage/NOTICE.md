@@ -97,6 +97,13 @@ carries its downstream deltas in its own file header:
   1e / 6e are retired.
 - `tools/_common/dev_env.py` — not upstream code: the Python peer of the local
   `DevEnv.ps1`, so both runtimes read project parameters from `.dev.env`.
+- `tools/_common/metadata_refs.py` — not upstream code: the Python reference-scanning
+  engine behind `meta-remove.py`, written from the canonical tables and scan order of the
+  upstream `tools/_common/MetadataReferences.ps1` (b02dde9). Only the find half is ported;
+  the rewrite half and its consumers `meta-copy` / `meta-rename` stay PowerShell-only.
+- `tools/_common/foreign_hint.py` — not upstream code: the shared foreign-root hint of the
+  Python validators, the same canonical body the upstream duplicates in every
+  `*-validate.ps1`.
 - `tools/_common/MetadataAddress.py` and `tools/_common/Invoke-1CEdit.py` —
   not upstream code: Python peers of the local `MetadataAddress.ps1` /
   `Invoke-1CEdit.ps1`, so logical addressing and the preview wrapper work on a
@@ -182,6 +189,14 @@ publication layout rather than copied from upstream Python:
   Runtime differences are documented in `docs/web-manage.md`; offline checks are
   in `tools/tests/web-python-regression.py` (and, for the PowerShell scripts,
   `tools/tests/web-ops-regression.ps1`) in the ruleset source.
+
+Four commands that the upstream tree itself ships as local PowerShell tools have no `.py` peer here —
+`db-fetch`, `cfe-update-from-bin`, `meta-copy`, `meta-rename` — and the Windows-only helper
+`tools/_common/WindowsFs.ps1` has none either: it carries directory-lock retries and Restart Manager
+diagnostics, which do not apply to the Python ports on Linux (no Windows run is claimed).
+`tools/_common/metadata_refs.py` is our Python implementation of the upstream helper's scanning half and
+backs `meta-remove.py`; the rewrite half and `meta-copy` / `meta-rename` are not ported. This exception is declared by name
+in `tools/tests/python-ports-regression.py`; anything else under `tools/` keeps its peer.
 
 Python peers of the commands added by the `4a8f523` upstream sync are vendored and maintained in this
 repository as well. Five are parity-tested ports — `tools/tests/python-ports-regression.py` compares both

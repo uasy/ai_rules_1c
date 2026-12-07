@@ -1,6 +1,6 @@
 # Адаптация `dev` относительно вендорского апстрима
 
-`dev` — это вендорский апстрим `7e66636` (`comol/ai_rules_1c`, ветка `main`) плюс дельта, описанная
+`dev` — это вендорский апстрим `b02dde9` (`comol/ai_rules_1c`, ветка `main`) плюс дельта, описанная
 ниже. Файл — **реестр текущей дельты**, а не хронология: что отличается от апстрима, зачем и что с этим
 делать при следующей синхронизации. Этапы, даты и числа проверок здесь не ведутся — они в
 `content/skills/1c-metadata-manage/docs/CHANGELOG.md`. Отличие без записи считается ошибкой
@@ -24,7 +24,7 @@
 4. **Ревизия пар после каждой синхронизации.** Для каждого `.ps1`/`.py`, изменённого апстримом или
    нами, вторая половина пары сверяется по содержимому: гейты `-DryRun`/`-Force`, защита поддержки,
    чтение `.dev.env`, способ записи XML, путь к валидатору. Версия в шапке паритет не доказывает.
-5. **Вендорские `.ps1` — как в `7e66636`, кроме одного исключения.** Единственная изменённая пара —
+5. **Вендорские `.ps1` — как в `b02dde9`, кроме одного исключения.** Единственная изменённая пара —
    `1c-meta-validate` (`meta-validate.ps1` и `meta-validate.py`): полная inline-регистрация
    Managed-формы принимается, потому что канонический `cfe-transfer` пишет регистрацию в форме
    источника. Правится валидатор, а не канонический писатель. Подробности — раздел B.
@@ -167,7 +167,7 @@ scratchpad; в репозиторий он не кладётся (третий �
 - `web_common.py` — маскирование учётных данных в логе Apache (`info`) и фолбэк корня на `.v8-project.json`.
 
 **Веб-команды `1c-web-ops`:** четыре CLI-входа (`web-info`, `web-publish`, `web-stop`, `web-unpublish`)
-совпадают с `7e66636` байт в байт; локально адаптирован только `web_common.py` (см. выше); тест —
+совпадают с `b02dde9` байт в байт; локально адаптирован только `web_common.py` (см. выше); тест —
 `tools/tests/web-python-regression.py` (фикстуры и подменённые процессы, не живой Apache/1C).
 
 **Отличия портов от поведения апстрима** (только реальные расхождения):
@@ -185,13 +185,28 @@ scratchpad; в репозиторий он не кладётся (третий �
 | `install-files-update.py` | Таймер systemd пользователя вместо задачи планировщика; зеркалирование на Python вместо `robocopy /MIR`, неизменённые файлы не перезаписываются; отказ на симлинках; `1cv8` — `PLATFORM_PATH/bin/1cv8` или `PLATFORM_PATH/1cv8` | У `.ps1` нет Linux-варианта; таймер, как и задача Windows, работает только в сеансе пользователя. В `content/commands/installfilesupdatescript.md` — абзац «**Linux.**» и раздел «Linux»; текст апстрима не тронут |
 | `mxl-render.py` | Не порт GDI+: собственный приблизительный бэкенд (SVG + предустановленный headless Chrome/Chromium), метрики текста браузерные | PNG — эскиз; вердикт по ширине A4 считается по платформенным единицам, а не по пикселям; визуальный паритет с Windows не проверен. Настоящее отклонение, не кандидат в support |
 | `meta-compile.py` | Целочисленные поля `schedule` проверяются по сырому значению (пробелы не обрезаются — как у канона), но класс цифр — ASCII `[0-9]`, тогда как `\d` в .NET шире | Канон всё равно конвертирует значение в ASCII-число, поэтому правило не расширяется; проверено `tools/tests/meta-compile-schedule-regression.py` |
+| `_common/metadata_refs.py` | Наше: поисковый движок ссылок для `meta-remove.py` — таблицы типов и производных префиксов, поиск в XML/BSL с границами идентификатора без учёта регистра, слоты форм, `<Properties>` корневой `Configuration.xml`. Непереносимая половина канона (перезапись ссылок) и её потребители `meta-copy` / `meta-rename` остаются PowerShell-only | Не вендорский файл: сверяется с `_common/MetadataReferences.ps1` по таблицам и порядку обхода, а не «пинится» на коммит. Границы слова — Python `\w` (шире `\p{L}\p{Nd}_` на `No`/`Nl`): задокументированное расхождение, не заявка на точность |
+| `_common/foreign_hint.py` | Наше: подсказка «чужой корень → нужный валидатор», общая для десяти портов валидаторов (каноническое тело семьи `foreign_validator_hint`); `meta-validate.py` получает её из апстрима | Не вендорский файл; при расхождении правится по каноническому телу в `*-validate.ps1` |
+| `db-*.py`, `epf-build.py`, `epf-dump.py`, `stub-db-create.py`, `install-files-update.py`, `web_common.py` | `-InfoBasePath` / `INFOBASE_PATH` / `-TempBasePath` принимают bare `File="..."` / `File=...;`, составная строка соединения отвергается, `C:x` и кавычка внутри — отказ, хвостовые разделители срезаются (`_common/platform_args.py::clean_infobase_path`) | Канон `ConvertTo-CleanPath`. Ретраи и диагностика блокировок Windows (`_common/WindowsFs.ps1`, Restart Manager) в Python-порты не переносятся: на Linux ветка неприменима, и прогона на Windows мы не заявляем. Экранирование командной строки — отдельная тема, здесь оно не затрагивается |
 | `overlay-grid.py` (навык `img-grid-analysis`) | Отклоняет `--cols <= 0` и `--rows < 0`, строит минимум одну строку сетки, выводит UTF-8 | Исправление ошибки; кандидат в support |
+
+Оба новых общих помощника (`_common/metadata_refs.py`, `_common/foreign_hint.py`) — наш код: в шапке
+каждого стоит `Licence and attribution: NOTICE.md …` и строка «Not upstream code», как у
+`_common/platform_args.py`; атрибуция в `NOTICE.md` — в блоке «Hardened metadata Python entry points».
+
+**Исключения «PowerShell-only» (b02dde9).** Четыре новые команды апстрим помечает как локальные
+PowerShell-инструменты, и пары `.py` у них нет: `db-fetch`, `cfe-update-from-bin`, `meta-copy`,
+`meta-rename`. Плюс `_common/WindowsFs.ps1` — ретраи и диагностика блокировок каталогов через Restart
+Manager: в Python-портах на Linux не применимо, прогона на Windows не заявляем. Исключение перечислено поимённо в `tools/tests/python-ports-regression.py`
+(`NEW_PS_ONLY_COMMANDS`, `WINDOWS_ONLY_COMMON`): появившийся `.py` обязан попасть в `PORTED_COMMANDS`,
+молчаливое расширение набора запрещено. В `docs/runtime-selection.md` — та же формулировка для читателя.
 
 **Документация портов** (правится вместе с ними): `content/skills/1c-metadata-manage/SKILL.md`,
 `docs/{runtime-selection,CHANGELOG,edit-preview,cf-manage,template-manage,cfe-manage,db-manage}.md`,
 `NOTICE.md`, `content/commands/installfilesupdatescript.md`; тесты — раздел ниже.
 
 **Тесты портов:** `python-ports-regression.py`, `web-python-regression.py`, `extension-tools-regression.py`,
+`validator-hints-regression.py`, `db-ports-upstream-regression.py`,
 `form-emit-bridge-parity.py`, `cfe-transfer-python-regression.py`, `form-decompile-python-regression.py` и
 фикстура `tools/tests/fixtures/epf-with-template/`; правило апстрима «ports: exactly the documented
 commands have a Python peer» ослаблено до «у документированных команд есть `.py`».
@@ -247,7 +262,9 @@ commands have a Python peer» ослаблено до «у документир�
 - `content/skills/1c-metadata-manage/SKILL.md` — строка маршрута «Databases» (таблица рантаймов — в
   `docs/runtime-selection.md`).
 - `content/skills/1c-metadata-manage/NOTICE.md` — заголовок «Hardened metadata Python entry points» (без
-  счёта) и замена фразы «Other tool commands remain PowerShell-only» на «`.py` есть у каждого».
+  счёта) и замена фразы «Other tool commands remain PowerShell-only» на формулировку «`.py` есть у
+  каждого, кроме четырёх команд, которые сам апстрим поставляет только на PowerShell» (`db-fetch`,
+  `cfe-update-from-bin`, `meta-copy`, `meta-rename`, плюс Windows-only `WindowsFs.ps1`).
   Атрибуция и по-скриптовые пины апстрима (`29a3a9e`, `8c30363`, `44e9bbd`, `8656a98`, `168f10a`)
   сохранены как есть: это канонические next-merge-base для `cc-1c-skills`, а не ревизии набора правил.
 - `content/skills/1c-metadata-manage/docs/edit-preview.md` — заголовок, `MetadataAddress.py`, пункт о

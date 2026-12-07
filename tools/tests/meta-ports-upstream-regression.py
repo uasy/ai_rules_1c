@@ -87,6 +87,20 @@ def write_json(root, name, payload, encoding="utf-8"):
     return path
 
 
+def snapshot(root):
+    """Path -> bytes map of a tree, so a refusal can be proven to write nothing."""
+    result = {}
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            try:
+                with open(full, "rb") as handle:
+                    result[os.path.relpath(full, root)] = handle.read()
+            except OSError:
+                result[os.path.relpath(full, root)] = b"<unreadable>"
+    return result
+
+
 def read_text(path):
     return Path(path).read_text(encoding="utf-8-sig")
 
@@ -746,6 +760,158 @@ class MetaRemoveUpstreamRegression(unittest.TestCase):
         self.assertIn("<DefaultListForm/>", text)
         self.assertNotIn("Catalog.B.Form.List", text)
 
+
+    def test_reference_engine_fails_closed_and_scans_siblings(self):
+        """Upstream b02dde9: an unreadable tree file stops the run (canon ReadAllText
+        throws), and only the object's own DIRECTORY is excluded — a sibling whose name
+        merely starts with the descriptor name is still scanned."""
+        import os
+        import stat
+
+        write_config(self.root)
+        (self.root / "Catalogs").mkdir()
+        (self.root / "Catalogs" / "Товары.xml").write_text(
+            f'<MetaDataObject xmlns="{MD_NS}"><Catalog uuid="11111111-1111-4111-8111-'
+            '000000000001"><Properties><Name>Товары</Name></Properties><ChildObjects/>'
+            '</Catalog></MetaDataObject>', encoding="utf-8")
+
+        # A sibling that starts with the descriptor's name carries a reference.
+        sibling = self.root / "Catalogs" / "Товары.xmlOther.xml"
+        sibling.write_text(f'<MetaDataObject xmlns="{MD_NS}"><Catalog '
+                           'uuid="22222222-2222-4222-8222-222222222222"><Properties>'
+                           "<Name>Другой</Name><MainRole>Catalog.Товары</MainRole>"
+                           "</Properties><ChildObjects/></Catalog></MetaDataObject>",
+                           encoding="utf-8")
+        before = snapshot(self.root)
+        run = self.run_remove("Catalog.Товары")
+        self.assertNotEqual(0, run.returncode, "a reference in a sibling file was skipped")
+        self.assertEqual(before, snapshot(self.root), "the refused run changed the tree")
+        sibling.unlink()
+
+        # An unreadable file aborts the run before any mutation.
+        module_dir = self.root / "CommonModules"
+        module_dir.mkdir()
+        locked = module_dir / "Модуль.bsl"
+        locked.write_text("Процедура А()\nКонецПроцедуры\n", encoding="utf-8")
+        os.chmod(locked, 0)
+        if os.geteuid() == 0:
+            self.skipTest("permission bits do not bind for root")
+        try:
+            before = snapshot(self.root)
+            run = self.run_remove("Catalog.Товары", "-Force")
+            self.assertNotEqual(0, run.returncode)
+            self.assertIn("Cannot read", run.stdout + run.stderr)
+            self.assertEqual(before, snapshot(self.root), "an unreadable file changed the tree")
+        finally:
+            os.chmod(locked, stat.S_IRUSR | stat.S_IWUSR)
+
+    def test_common_module_underscore_member_is_a_reference(self):
+        r"""The canon allows a letter OR an underscore after the dot; a Python
+        `[^\W\d_]` spelling would silently miss `Модуль._Метод` and allow the delete."""
+        write_config(self.root)
+        (self.root / "CommonModules").mkdir()
+        (self.root / "CommonModules" / "abc.xml").write_text(
+            f'<MetaDataObject xmlns="{MD_NS}"><CommonModule uuid="55555555-5555-4555-8555-'
+            '555555555555"><Properties><Name>abc</Name></Properties><ChildObjects/>'
+            '</CommonModule></MetaDataObject>', encoding="utf-8")
+        (self.root / "CommonModules" / "abc" / "Ext").mkdir(parents=True)
+        (self.root / "CommonModules" / "abc" / "Ext" / "Module.bsl").write_text(
+            "Процедура А()\nКонецПроцедуры\n", encoding="utf-8")
+        write_config(self.root, children=[("CommonModule", "abc")])
+        caller = self.root / "Catalogs" / "Товары.xml"
+        caller.parent.mkdir(exist_ok=True)
+        caller.write_text(f'<MetaDataObject xmlns="{MD_NS}"><Catalog '
+                          'uuid="11111111-1111-4111-8111-000000000001"><Properties>'
+                          "<Name>Товары</Name></Properties><ChildObjects/></Catalog>"
+                          "</MetaDataObject>", encoding="utf-8")
+        for body, label in (("abc._Do();\n", "a BSL call"),
+                            ("<Handler>abc._Do</Handler>", "an XML handler")):
+            if label == "an XML handler":
+                target = self.root / "Ext"
+                target.mkdir(exist_ok=True)
+                (target / "Caller.xml").write_text(
+                    f'<CommandInterface xmlns="{MD_NS}">{body}</CommandInterface>',
+                    encoding="utf-8")
+            else:
+                (self.root / "CommonModules" / "Модуль2.bsl").write_text(
+                    "Процедура Б()\n\t" + body + "КонецПроцедуры\n", encoding="utf-8")
+            before = snapshot(self.root)
+            run = self.run_remove("CommonModule.abc")
+            self.assertNotEqual(0, run.returncode,
+                                f"{label} with an underscore member was not counted")
+            self.assertEqual(before, snapshot(self.root), f"{label}: the tree changed")
+
+    def test_reference_engine_matches_canonical_boundaries_and_new_kinds(self):
+        """Upstream b02dde9: the reference check is the shared engine — case-insensitive
+        with identifier boundaries, derived manager names, root Configuration.xml
+        <Properties> and the full type map (7 new root kinds)."""
+        write_config(self.root)
+        catalogs = self.root / "Catalogs"
+        catalogs.mkdir()
+        for name in ("Товары", "ТоварыНаСкладах"):
+            (catalogs / f"{name}.xml").write_text(
+                f'<MetaDataObject xmlns="{MD_NS}"><Catalog uuid="11111111-1111-4111-8111-'
+                f'{"000000000001" if name == "Товары" else "000000000002"}">'
+                f'<Properties><Name>{name}</Name></Properties><ChildObjects/></Catalog>'
+                '</MetaDataObject>', encoding="utf-8")
+        # A longer sibling name is not a reference to this object (identifier boundary).
+        (self.root / "CommonModules").mkdir()
+        (self.root / "CommonModules" / "Модуль.bsl").write_text(
+            "Процедура А()\n\tСправочники.ТоварыНаСкладах.СоздатьЭлемент();\n"
+            "КонецПроцедуры\n", encoding="utf-8")
+        run = self.run_remove("Catalog.Товары", "-DryRun")
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        self.assertIn("No references found", run.stdout)
+
+        # The same name in another case is a reference (canon is case-insensitive).
+        (self.root / "CommonModules" / "Модуль.bsl").write_text(
+            "Процедура А()\n\tсправочники.товары.СоздатьЭлемент();\nКонецПроцедуры\n",
+            encoding="utf-8")
+        run = self.run_remove("Catalog.Товары", "-DryRun")
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("reference(s)", run.stdout)
+
+        # A derived manager name in XML is a reference too.
+        (self.root / "CommonModules" / "Модуль.bsl").write_text("Процедура А()\nКонецПроцедуры\n",
+                                                                encoding="utf-8")
+        (self.root / "ConfigDumpInfo.xml").write_text(
+            '<ConfigDumpInfo xmlns="http://v8.1c.ru/8.3/xcf/dumpinfo"/>', encoding="utf-8")
+        (self.root / "Ext").mkdir()
+        (self.root / "Ext" / "HomePageWorkArea.xml").write_text(
+            f'<CommandInterface xmlns="{MD_NS}" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">'
+            "<xr:Item>catalogmanager.товары</xr:Item></CommandInterface>", encoding="utf-8")
+        run = self.run_remove("Catalog.Товары", "-DryRun")
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("CatalogManager.Товары", run.stdout)
+
+        # Root Configuration.xml <Properties> assignments are scanned as well.
+        write_config(self.root)
+        write_bytes(self.root / "Configuration.xml", config_xml().replace(
+            "\t\t\t<Name>Тест</Name>",
+            "\t\t\t<Name>Тест</Name>\n\t\t\t<MainRole>Role.Роль</MainRole>").encode("utf-8"))
+        (self.root / "Roles").mkdir()
+        (self.root / "Roles" / "Роль.xml").write_text(
+            f'<MetaDataObject xmlns="{MD_NS}"><Role uuid="33333333-3333-4333-8333-333333333333">'
+            '<Properties><Name>Роль</Name></Properties><ChildObjects/></Role></MetaDataObject>',
+            encoding="utf-8")
+        run = self.run_remove("Role.Роль", "-DryRun")
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("Role.Роль", run.stdout)
+
+        # A type map entry that only the shared engine has (upstream added 7 kinds).
+        write_config(self.root, children=[("DocumentNumerator", "Нумератор")])
+        (self.root / "DocumentNumerators").mkdir()
+        (self.root / "DocumentNumerators" / "Нумератор.xml").write_text(
+            f'<MetaDataObject xmlns="{MD_NS}"><DocumentNumerator uuid="44444444-4444-4444-8444-'
+            '444444444444"><Properties><Name>Нумератор</Name></Properties><ChildObjects/>'
+            '</DocumentNumerator></MetaDataObject>', encoding="utf-8")
+        (self.root / "Catalogs" / "Товары.xml").write_text(
+            f'<MetaDataObject xmlns="{MD_NS}"><Catalog uuid="11111111-1111-4111-8111-000000000001">'
+            "<Properties><Name>Товары</Name><Numerator>DocumentNumerator.Нумератор</Numerator>"
+            '</Properties><ChildObjects/></Catalog></MetaDataObject>', encoding="utf-8")
+        run = self.run_remove("DocumentNumerator.Нумератор", "-DryRun")
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("DocumentNumerator.Нумератор", run.stdout)
 
 class MetaInfoOutFileSafety(unittest.TestCase):
     def setUp(self):

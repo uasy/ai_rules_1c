@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# subsystem-validate v1.8 — Validate 1C subsystem XML structure
+# subsystem-validate v1.10 — Validate 1C subsystem XML structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 # Synced with subsystem-validate.ps1 v1.8 (upstream 4a8f523): check 14 — the stamped
 #        Ext/*.xml bodies (CommandInterface, Help) must carry the descriptor's format
@@ -174,6 +174,14 @@ def main():
 
     resolved_path = os.path.abspath(subsystem_path)
     r = Reporter(max_errors, detailed)
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+    import foreign_hint  # noqa: E402
+    _foreign = foreign_hint.file_hint(resolved_path)
+    if _foreign is not None and _foreign["skill"] != "subsystem-validate":
+        r.error(_foreign["error"])
+        print(r.text(), end="")
+        sys.exit(1)
 
     # --- 1. XML well-formedness + root structure ---
     xml_doc = None

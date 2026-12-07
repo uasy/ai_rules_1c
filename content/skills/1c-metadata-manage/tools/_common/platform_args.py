@@ -13,6 +13,7 @@ error that is far harder to diagnose than an explicit refusal here.
 
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -162,18 +163,54 @@ def format_args_for_display(arg_list, engine):
     return res
 
 
+# Parameters whose value may arrive as a bare connection string: the platform's own
+# File="<dir>" spelling is accepted, a compound string with extra keys is refused.
+FILE_CONNECTION_PARAMS = ("-InfoBasePath", "INFOBASE_PATH", "-TempBasePath")
+
+
 def clean_path(value, param_name):
     """Forgive what is unambiguous in a caller-supplied path: surrounding
-    whitespace, surrounding quotes that survived shell parsing, a trailing
-    separator. A quote left inside afterwards cannot be part of a real path -
+    whitespace, surrounding quotes that survived shell parsing, trailing
+    separators. A quote left inside afterwards cannot be part of a real path -
     reject it by name instead of letting 1C answer with its opaque
-    "Неверные или отсутствующие параметры соединения"."""
+    «Неверные или отсутствующие параметры соединения»."""
     if not value:
         return value
     v = value.strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
         v = v[1:-1].strip()
-    if len(v) > 3 and v[-1] in ("\\", "/"):
+    while len(v) > 3 and v[-1] in ("\\", "/"):
+        v = v[:-1]
+    if '"' in v:
+        _fail("%s contains a quote character: %s" % (param_name, value))
+    return v
+
+
+def clean_infobase_path(value, param_name):
+    """Canonical ConvertTo-CleanPath for a file-infobase path (PS b02dde9).
+
+    Order matters and is the canon's: trim, strip one pair of surrounding quotes,
+    unwrap a bare File="..." / File=...; wrapper (a compound connection string is
+    refused so nothing is silently dropped), refuse a drive-relative C:x, strip
+    trailing separators, refuse a quote left inside."""
+    if not value:
+        return value
+    v = value.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+        v = v[1:-1].strip()
+    if param_name in FILE_CONNECTION_PARAMS and re.match(r"(?i)^File\s*=", v):
+        m = re.match(r'(?i)^File\s*=\s*"([^"]+)"\s*;?$', v) or \
+            re.match(r"""(?i)^File\s*=\s*([^;"']+)\s*;?$""", v)
+        if not m:
+            _fail('%s expects a file infobase directory path (or bare File="..."), '
+                  'not a compound connection string: %s' % (param_name, value))
+        v = m.group(1).strip()
+    m_drive = re.match(r"^([A-Za-z]):(?![\\/])", v)
+    if m_drive:
+        drive = m_drive.group(1) + ":"
+        _fail("%s is relative to the current directory of drive %s (%s) - use %s\\%s "
+              "or a path without a drive" % (param_name, drive, value, drive, v[2:]))
+    while len(v) > 3 and v[-1] in ("\\", "/"):
         v = v[:-1]
     if '"' in v:
         _fail("%s contains a quote character: %s" % (param_name, value))

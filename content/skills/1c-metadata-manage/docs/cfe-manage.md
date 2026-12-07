@@ -448,7 +448,7 @@ Loading over an existing extension is a replacement with no platform-side undo. 
 
 ---
 
-## 6. Build — Compile Extension XML Sources to `.cfe`
+## 7. Build — Compile Extension XML Sources to `.cfe`
 
 ```powershell
 powershell.exe -NoProfile -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-build.ps1 -ExtensionPath src -BaseCfFile base/actual.cf -OutputFile build/МоеРасширение.cfe
@@ -489,7 +489,7 @@ Each step reuses the corresponding `1c-db-ops` script — `cfe-build` is a thin 
 
 ---
 
-## 7. Update from Binary `.cfe` (`cfe-update-from-bin`)
+## 8. Update from Binary `.cfe` (`cfe-update-from-bin`)
 
 Updates an existing extension XML source directory — or imports a new one — directly from a binary `.cfe` file, producing Configurator XML identical to an infobase dump **without touching any working or test infobase**.
 

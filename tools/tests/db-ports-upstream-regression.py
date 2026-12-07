@@ -214,6 +214,26 @@ class DbPortsUpstreamRegression(unittest.TestCase):
             argv = self.calls()[0]
             self.assertEqual(str(base), argv[argv.index("/F") + 1])
 
+    def test_infobase_path_accepts_a_bare_file_wrapper_and_refuses_a_compound_string(self):
+        """Canonical ConvertTo-CleanPath (upstream b02dde9): a bare File="..." wrapper is
+        unwrapped for -InfoBasePath; a compound connection string is refused instead of
+        being silently truncated, a drive-relative C:x and an inner quote are refused."""
+        base = self.project / "bases" / "dev"
+        base.mkdir(parents=True, exist_ok=True)
+        (self.project / ".dev.env").write_text("PLATFORM_PATH=bin\n", encoding="utf-8")
+        for value in (f'File="{base}"', f"File={base};", f'  "File=""{base}"""  '.replace('""', '"')):
+            run = self.run_tool("db-update", "-V8Path", self.exe(), "-InfoBasePath", value)
+            self.assertEqual(0, run.returncode, f"{value}: {run.stderr}")
+            argv = self.calls()[-1]
+            self.assertEqual(str(base), argv[argv.index("/F") + 1], value)
+        for value, expected in (
+                (f"File={base};Usr=admin", "compound connection string"),
+                ("C:bases", "relative to the current directory of drive C:"),
+                (f'{base}"x', "contains a quote character")):
+            run = self.run_tool("db-update", "-V8Path", self.exe(), "-InfoBasePath", value)
+            self.assertNotEqual(0, run.returncode, value)
+            self.assertIn(expected, run.stderr, value)
+
     @posix_only
     def test_extension_repository_comes_from_the_registry_record(self):
         (self.project / ".v8-project.json").write_text(json.dumps({

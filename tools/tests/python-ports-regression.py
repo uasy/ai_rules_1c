@@ -4738,6 +4738,17 @@ NEW_IMPLEMENTED_PORTS = ("hygiene-check", "db-cfe-admin", "role-edit", "v8-xsd-f
                          "meta-decompile")
 NEW_WIP_PORTS = ("cfe-transfer", "mxl-render")
 
+# Upstream b02dde9 marks these four as local *PowerShell* tools (no Python peer is
+# promised for them): db-fetch, cfe-update-from-bin, meta-copy, meta-rename. The
+# exception is exact — each name is listed here and must stay PS-only; the moment a
+# .py appears it has to be advertised in PORTED_COMMANDS instead of being tolerated.
+NEW_PS_ONLY_COMMANDS = ("db-fetch", "cfe-update-from-bin", "meta-copy", "meta-rename")
+
+# Windows-only helpers under _common. Their Python peers are not shipped because the
+# behaviour they carry (Restart Manager lock diagnostics, CRT-safe command-line
+# formatting) is Windows-specific; Python ports pass argv lists and do not need them.
+WINDOWS_ONLY_COMMON = ("WindowsFs.ps1",)
+
 WEB_COMMON_PY = os.path.join(TOOLS_DIR, "1c-web-ops", "scripts", "web_common.py")
 
 @case("ports: the locally hardened and web commands have a Python peer, and each one runs")
@@ -4866,7 +4877,7 @@ def _(work):
           f"{len(ps & py)} pairs, PS-only: {', '.join(sorted(wip)) or 'none'}")
     # Rebuild the allowed set from the seven command names, not from fixed paths.
     allowed = set()
-    for stem in NEW_IMPLEMENTED_PORTS + NEW_WIP_PORTS:
+    for stem in NEW_IMPLEMENTED_PORTS + NEW_WIP_PORTS + NEW_PS_ONLY_COMMANDS:
         hits = [path for path in ps if os.path.basename(path) == stem]
         allowed.update(hits)
     unexpected = missing - allowed
@@ -4883,16 +4894,26 @@ def _(work):
     for stem in wip:
         assert_true(stem not in PORTED_COMMANDS,
                     f"WIP command {stem} is advertised in PORTED_COMMANDS")
-        assert_true(stem in NEW_WIP_PORTS,
-                    f"new PS-only command {stem} is not a declared 4a8f523 WIP")
+        assert_true(stem in NEW_WIP_PORTS or stem in NEW_PS_ONLY_COMMANDS,
+                    f"new PS-only command {stem} is not a declared exception")
+    # The declared upstream PS-only commands stay honest: advertised nowhere as a peer,
+    # and still without a .py peer (a port would have to move to PORTED_COMMANDS).
+    for stem in NEW_PS_ONLY_COMMANDS:
+        assert_true(stem not in PORTED_COMMANDS,
+                    f"PS-only command {stem} is advertised in PORTED_COMMANDS")
+        assert_true(stem in wip,
+                    f"PS-only command {stem} now has a Python peer — add it to PORTED_COMMANDS")
 
     common = os.path.join(tools_dir, "_common")
-    common_pairs = {"DevEnv.ps1": "dev_env.py"}
+    common_pairs = {"DevEnv.ps1": "dev_env.py", "MetadataReferences.ps1": "metadata_refs.py"}
     for name in sorted(os.listdir(common)):
-        if name.endswith(".ps1"):
-            peer = common_pairs.get(name, name[:-4] + ".py")
-            assert_true(os.path.isfile(os.path.join(common, peer)),
-                        f"_common/{name} has no Python peer {peer}")
+        if not name.endswith(".ps1"):
+            continue
+        if name in WINDOWS_ONLY_COMMON:
+            continue
+        peer = common_pairs.get(name, name[:-4] + ".py")
+        assert_true(os.path.isfile(os.path.join(common, peer)),
+                    f"_common/{name} has no Python peer {peer}")
     for stem, entry in PORTED_COMMANDS.items():
         assert_true(os.path.isfile(os.path.join(TOOLS_DIR, entry, "scripts", stem + ".py")),
                     f"PORTED_COMMANDS names a missing entry point: {entry}/{stem}.py")

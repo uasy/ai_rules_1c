@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# interface-validate v1.7 — Validate 1C CommandInterface.xml structure
+# interface-validate v1.9 — Validate 1C CommandInterface.xml structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 # Synced with interface-validate.ps1 v1.7 (upstream 4a8f523): check 14 — the format version
 #        is compared with the file's owner (its subsystem descriptor or Configuration.xml,
@@ -186,6 +186,14 @@ def main():
         context_name = 'Root'
 
     r = Reporter(max_errors, detailed)
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+    import foreign_hint  # noqa: E402
+    _foreign = foreign_hint.file_hint(resolved_path)
+    if _foreign is not None and _foreign["skill"] != "interface-validate":
+        r.error(_foreign["error"])
+        print(r.text(), end="")
+        sys.exit(1)
     all_command_names = []
 
     r.out(f'=== Validation: CommandInterface ({context_name}) ===')

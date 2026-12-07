@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-# meta-remove v1.5 — Remove metadata object from 1C configuration dump
+# meta-remove v1.17 — Remove metadata object from 1C configuration dump
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
+# Canonical: the reference check uses the shared engine (_common/metadata_refs.py, the
+# Python twin of upstream _common/MetadataReferences.ps1): full type map, derived
+# XML/BSL types, form slots, root Configuration.xml <Properties>, case-insensitive
+# with identifier boundaries.
 
 import argparse
 import json
@@ -19,50 +23,16 @@ from lxml import etree
 # ============================================================
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_shared"))
 import support_guard  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+import metadata_refs  # noqa: E402
 
 # --- Type -> plural directory mapping ---
 
-TYPE_PLURAL_MAP = {
-    "Catalog": "Catalogs",
-    "Document": "Documents",
-    "Enum": "Enums",
-    "Constant": "Constants",
-    "InformationRegister": "InformationRegisters",
-    "AccumulationRegister": "AccumulationRegisters",
-    "AccountingRegister": "AccountingRegisters",
-    "CalculationRegister": "CalculationRegisters",
-    "ChartOfAccounts": "ChartsOfAccounts",
-    "ChartOfCharacteristicTypes": "ChartsOfCharacteristicTypes",
-    "ChartOfCalculationTypes": "ChartsOfCalculationTypes",
-    "BusinessProcess": "BusinessProcesses",
-    "Task": "Tasks",
-    "ExchangePlan": "ExchangePlans",
-    "DocumentJournal": "DocumentJournals",
-    "Report": "Reports",
-    "DataProcessor": "DataProcessors",
-    "CommonModule": "CommonModules",
-    "ScheduledJob": "ScheduledJobs",
-    "EventSubscription": "EventSubscriptions",
-    "HTTPService": "HTTPServices",
-    "WebService": "WebServices",
-    "DefinedType": "DefinedTypes",
-    "Role": "Roles",
-    "Subsystem": "Subsystems",
-    "CommonForm": "CommonForms",
-    "CommonTemplate": "CommonTemplates",
-    "CommonPicture": "CommonPictures",
-    "CommonAttribute": "CommonAttributes",
-    "SessionParameter": "SessionParameters",
-    "FunctionalOption": "FunctionalOptions",
-    "FunctionalOptionsParameter": "FunctionalOptionsParameters",
-    "Sequence": "Sequences",
-    "FilterCriterion": "FilterCriteria",
-    "SettingsStorage": "SettingsStorages",
-    "XDTOPackage": "XDTOPackages",
-    "WSReference": "WSReferences",
-    "StyleItem": "StyleItems",
-    "Language": "Languages",
-}
+# Canonical: the type map comes from the shared engine (upstream Get-1CMetaTypeMaps),
+# so the 7 kinds added upstream (DocumentNumerator, CommonCommand, CommandGroup,
+# Style, Bot, PaletteColor, IntegrationService) are supported here as well.
+TYPE_PLURAL_MAP = metadata_refs.TYPE_PLURAL_MAP
+
 
 # Type -> reference type names (used in XML <v8:Type> elements)
 TYPE_REF_NAMES = {
@@ -315,120 +285,31 @@ def main():
     print()
     print("--- Reference check ---")
 
-    search_patterns = []
-
-    # 1) XML type references
-    if obj_type in TYPE_REF_NAMES:
-        for ref_name in TYPE_REF_NAMES[obj_type]:
-            search_patterns.append(f"{ref_name}.{obj_name}")
-
-    # 2) External data source references: the source itself and its tables
-    if obj_type == "ExternalDataSource":
-        search_patterns.append(f"ExternalDataSource.{obj_name}.")
-        search_patterns.append(f"ExternalDataSources.{obj_name}")
-    if eds_source:
-        search_patterns.append(f"ExternalDataSource.{eds_source}.Table.{obj_name}")
-        search_patterns.append(f"ExternalDataSourceTableRef.{eds_source}.{obj_name}")
-
-    # 3) BSL code references
-    ru_mgr = TYPE_RU_MANAGER.get(obj_type)
-    if ru_mgr:
-        search_patterns.append(f"{ru_mgr}.{obj_name}")
-    search_patterns.append(f"{type_plural}.{obj_name}")
-
-    # 3) CommonModule: method calls
-    if obj_type == "CommonModule":
-        search_patterns.append(f"{obj_name}.")
-
-    # 4) ScheduledJob/EventSubscription handler references
-    if obj_type == "CommonModule":
-        search_patterns.append(f"<Handler>{obj_name}.")
-        search_patterns.append(f"<MethodName>{obj_name}.")
-
-    # Exclude object's own files
-    exclude_dirs = []
+    # Canonical shared engine (tools/_common/MetadataReferences.ps1): derived XML/BSL
+    # types, manager and singular names, CommonModule handler tags and calls, global
+    # BSL functions, form slots and the root Configuration.xml <Properties>, matched
+    # case-insensitively with identifier boundaries (Catalog.Товары does not match
+    # Catalog.ТоварыНаСкладах).
+    # Canonical: only the object's own DIRECTORY is a prefix to skip; the descriptor is
+    # excluded by exact path, so a sibling like Catalogs/Товары.xmlOther.xml is scanned.
+    exclude_prefixes = []
     if has_dir:
-        exclude_dirs.append(obj_dir)
-    exclude_file = obj_xml if has_xml else ""
-
-    # Search all XML and BSL files
-    references = []
-    search_extensions = (".xml", ".bsl")
-
-    for root_path, dirs, files in os.walk(config_dir):
-        for fname in files:
-            ext = os.path.splitext(fname)[1].lower()
-            if ext not in search_extensions:
-                continue
-            full_path = os.path.join(root_path, fname)
-
-            # Skip own files
-            if exclude_file and os.path.normcase(full_path) == os.path.normcase(exclude_file):
-                continue
-            skip = False
-            for ed in exclude_dirs:
-                if os.path.normcase(full_path).startswith(os.path.normcase(ed + os.sep)) or os.path.normcase(full_path) == os.path.normcase(ed):
-                    skip = True
-                    break
-            if skip:
-                continue
-
-            # Get relative path
-            rel_path = os.path.relpath(full_path, config_dir)
-            rel_path_fwd = rel_path.replace("\\", "/")
-
-            # Skip auto-cleaned files
-            if rel_path_fwd == "Configuration.xml" or rel_path_fwd == "ConfigDumpInfo.xml" or rel_path_fwd.startswith("Subsystems"):
-                continue
-
-            try:
-                with open(full_path, "r", encoding="utf-8-sig") as fh:
-                    content = fh.read()
-            except Exception:
-                continue
-
-            for pat in search_patterns:
-                if pat in content:
-                    references.append({"File": rel_path, "Pattern": pat})
-                    break
-
-    # Also check Type.Name references
-    type_name_ref = f"{obj_type}.{obj_name}"
-    already_found_files = {r["File"] for r in references}
-
-    for root_path, dirs, files in os.walk(config_dir):
-        for fname in files:
-            if not fname.lower().endswith(".xml"):
-                continue
-            full_path = os.path.join(root_path, fname)
-
-            if exclude_file and os.path.normcase(full_path) == os.path.normcase(exclude_file):
-                continue
-            skip = False
-            for ed in exclude_dirs:
-                if os.path.normcase(full_path).startswith(os.path.normcase(ed + os.sep)) or os.path.normcase(full_path) == os.path.normcase(ed):
-                    skip = True
-                    break
-            if skip:
-                continue
-
-            rel_path = os.path.relpath(full_path, config_dir)
-            rel_path_fwd = rel_path.replace("\\", "/")
-
-            if rel_path_fwd == "Configuration.xml" or rel_path_fwd == "ConfigDumpInfo.xml" or rel_path_fwd.startswith("Subsystems"):
-                continue
-
-            if rel_path in already_found_files:
-                continue
-
-            try:
-                with open(full_path, "r", encoding="utf-8-sig") as fh:
-                    content = fh.read()
-            except Exception:
-                continue
-
-            if type_name_ref in content:
-                references.append({"File": rel_path, "Pattern": type_name_ref})
+        exclude_prefixes.append(os.path.normcase(obj_dir) + os.sep)
+    try:
+        scan = metadata_refs.find_metadata_references(
+            config_dir, obj_type, obj_name,
+            eds_source=eds_source or "",
+            exclude_file=obj_xml if has_xml else "",
+            exclude_dir_prefixes=exclude_prefixes,
+            include_subsystems=False)
+    except OSError as exc:
+        # Fail closed: an unreadable XML/BSL may hold a reference, so nothing is deleted.
+        print(f"[ERROR] Cannot read {getattr(exc, 'filename', '') or exc}: {exc} — "
+              f"nothing changed")
+        sys.exit(1)
+    references = [{"File": ref["file"], "Pattern": ref["pattern"]}
+                  for ref in scan["references"] if not ref["form_slot"]]
+    form_slot_files = scan["form_slot_files"]
 
     # Local hardening: before ANY mutation (form slots, registry, deletion) refuse a
     # symlink that leaves the configuration tree and a subsystem cycle.
@@ -438,40 +319,29 @@ def main():
     # <ChoiceForm>, <SettingsStorage>, a home-page item. Without -Force they block;
     # with -Force exactly these slots are cleared to <Tag/> (the platform keeps empty
     # slots), the rest of the owner file is untouched.
-    form_slot_re = re.compile(r'^(?:' + re.escape(f'{obj_type}.{obj_name}.Form.')
-                              + r'|' + re.escape(f'CommonForm.{obj_name}') + r')')
     form_slots = []
-    for root_path, _dirs, files in os.walk(config_dir):
-        for fname in files:
-            if not fname.lower().endswith(".xml"):
+    for full_path in sorted(form_slot_files):
+        try:
+            slot_parser = etree.XMLParser(remove_blank_text=False, resolve_entities=False,
+                                          load_dtd=False, no_network=True)
+            slot_tree = etree.parse(full_path, slot_parser)
+        except Exception:
+            continue
+        rel = form_slot_files[full_path]
+        changed = False
+        for node in slot_tree.getroot().iter():
+            if not isinstance(node.tag, str):
                 continue
-            full_path = os.path.join(root_path, fname)
-            if exclude_file and os.path.normcase(full_path) == os.path.normcase(exclude_file):
-                continue
-            skip = any(
-                os.path.normcase(full_path).startswith(os.path.normcase(ed + os.sep))
-                or os.path.normcase(full_path) == os.path.normcase(ed)
-                for ed in exclude_dirs)
-            if skip:
-                continue
-            rel = os.path.relpath(full_path, config_dir)
-            try:
-                slot_tree = etree.parse(full_path, etree.XMLParser(remove_blank_text=False))
-            except Exception:
-                continue
-            changed = False
-            for node in slot_tree.getroot().iter():
-                if not isinstance(node.tag, str):
-                    continue
-                value = (node.text or "").strip()
-                if value and form_slot_re.match(value):
-                    form_slots.append((full_path, rel, localname(node), value))
-                    if args.Force and not args.DryRun:
-                        node.text = None
-                        changed = True
-            if changed:
-                assert_writable_target(full_path, "form-slot owner")
-                save_xml_bom(slot_tree, full_path)
+            value = (node.text or "").strip()
+            if value and metadata_refs.form_slot_value_matches(
+                    value, obj_type, obj_name, scan["target_ref"]):
+                form_slots.append((full_path, rel, localname(node), value))
+                if args.Force and not args.DryRun:
+                    node.text = None
+                    changed = True
+        if changed:
+            assert_writable_target(full_path, "form-slot owner")
+            save_xml_bom(slot_tree, full_path)
 
     if form_slots:
         print("--- Form slots ---")
@@ -502,7 +372,8 @@ def main():
 
         if not args.Force:
             print(f"[ERROR] Cannot remove: object has {len(references)} reference(s).")
-            print("        Use -Force to remove anyway, or fix references first.")
+            print("        The user decides: fix the references, keep the object, or")
+            print("        re-run with -Force — form references are cleared.")
             sys.exit(1)
         else:
             print("[WARN]  -Force specified, proceeding despite references")

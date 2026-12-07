@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# mxl-validate v1.12 — Validate 1C spreadsheet document Template.xml
+# mxl-validate v1.15 — Validate 1C spreadsheet document Template.xml
 # Local: a path to the template descriptor Templates/<Name>.xml is redirected to its Ext/Template.xml (B2).
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 """Validates spreadsheet Template.xml: height, palette refs, column/row indices, areas, merges."""
@@ -118,6 +118,13 @@ def main():
         sys.exit(1)
 
     resolved_path = os.path.abspath(template_path)
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+    import foreign_hint  # noqa: E402
+    _foreign = foreign_hint.file_hint(resolved_path)
+    if _foreign is not None and _foreign["skill"] != "mxl-validate":
+        print(f"[ERROR] {_foreign['error']}")
+        sys.exit(1)
     # Derive template name from path: .../Templates/<Name>/Ext/Template.xml
     template_display_name = os.path.basename(os.path.dirname(os.path.dirname(resolved_path)))
 

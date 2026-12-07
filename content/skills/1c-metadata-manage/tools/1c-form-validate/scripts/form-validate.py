@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# form-validate v1.42 — Validate 1C managed form (Python port)
+# form-validate v1.45 — Validate 1C managed form (Python port)
 # Source: https://github.com/Nikolay-Shirokov/cc-1c-skills, synced at
 #         4fc37e1f992057847228a69837337bd3c141c059 — the same upstream state the
 #         vendored form-validate.ps1 was synced from (v1.42).
@@ -1895,6 +1895,16 @@ def main():
         sys.exit(1)
 
     root = tree.getroot()
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+    import foreign_hint  # noqa: E402
+    _foreign = foreign_hint.file_hint(form_path)
+    if _foreign is not None and _foreign["skill"] != "form-validate":
+        print(f"[ERROR] {_foreign['error']}")
+        print("")
+        print("---")
+        print("Errors: 1, Warnings: 0")
+        sys.exit(1)
 
     # --- Detect context: config vs EPF/ERF ---
     # The nearest dump anchor wins: a standalone processor stays standalone even when its

@@ -1350,6 +1350,7 @@ def main():
     common_modules = scan_common_modules(args.SourceDir, args.ConfigSrc)
     need_cfg = has_ref_types or embed_requested or bool(common_modules)
 
+    args.TempBasePath = platform_args.clean_infobase_path(args.TempBasePath, '-TempBasePath')
     temp_base = args.TempBasePath or os.path.join(tempfile.gettempdir(), f'epf_stub_db_{random.randint(0,999999)}')
 
     # Add registrator stub document if needed

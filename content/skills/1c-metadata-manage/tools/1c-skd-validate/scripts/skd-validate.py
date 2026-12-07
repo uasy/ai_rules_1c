@@ -1,4 +1,4 @@
-# skd-validate v1.9 — Validate 1C DCS structure (Python port)
+# skd-validate v1.11 — Validate 1C DCS structure (Python port)
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 import argparse
 import json
@@ -135,6 +135,14 @@ NS = {
 }
 
 XSI_TYPE = f"{{{NS['xsi']}}}type"
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+import foreign_hint  # noqa: E402
+_foreign = foreign_hint.file_hint(resolved_path)
+if _foreign is not None and _foreign["skill"] != "skd-validate":
+    report_error(_foreign["error"])
+    finalize()
+    sys.exit(1)
 
 tree = None
 try:

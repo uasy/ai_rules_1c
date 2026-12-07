@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cf-validate v1.14 — Validate 1C configuration XML structure
+# cf-validate v1.16 — Validate 1C configuration XML structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 # Synced with cf-validate.ps1 v1.14 (upstream 4a8f523): the format version is checked by
 #        rank against the verified range (a malformed one is an error, out of range a
@@ -238,6 +238,14 @@ def main():
         out_file = os.path.join(os.getcwd(), out_file)
 
     r = Reporter(max_errors, detailed=args.Detailed)
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+    import foreign_hint  # noqa: E402
+    _foreign = foreign_hint.file_hint(resolved_path)
+    if _foreign is not None and _foreign["skill"] != "cf-validate":
+        r.error(_foreign["error"])
+        r.finalize(out_file)
+        sys.exit(1)
     r.out('')
 
     # --- 1. Parse XML ---

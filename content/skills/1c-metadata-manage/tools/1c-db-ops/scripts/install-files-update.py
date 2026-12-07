@@ -32,6 +32,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '_common'))
 import dev_env  # noqa: E402
+import platform_args  # noqa: E402
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -41,6 +42,7 @@ class UpdateError(Exception):
 
 
 def resolve_update_path(value, base):
+    value = platform_args.clean_infobase_path(value, "INFOBASE_PATH")
     if not os.path.isabs(value):
         value = os.path.join(base, value)
     return os.path.normpath(os.path.abspath(value)).rstrip('/') or '/'

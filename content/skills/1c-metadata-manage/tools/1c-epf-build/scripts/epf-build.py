@@ -149,6 +149,7 @@ def _same_path(a, b):
 
 
 def resolve_infobase_path(path):
+    path = platform_args.clean_infobase_path(path, "-InfoBasePath")
     if not path:
         return path
     if not _is_absolute(path):

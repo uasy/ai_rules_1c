@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# xdto-validate v1.7 — Validate a 1C XDTO package
+# xdto-validate v1.10 — Validate a 1C XDTO package
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 #
 # Synced with xdto-validate.ps1 v1.7 (upstream 4a8f523): the "stopped after N
@@ -142,6 +142,7 @@ def main():
     R.detailed, R.max_errors = args.Detailed, args.MaxErrors
 
     package_path = args.PackagePath
+
     if not os.path.isabs(package_path):
         package_path = os.path.join(os.getcwd(), package_path)
 
@@ -168,6 +169,16 @@ def main():
                 md_path = m
 
     if not bin_path:
+        # Canonical: a candidate descriptor XML is probed for a foreign root first, so a
+        # file of another kind names its own validator instead of the Package.bin error.
+        if md_path:
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                            "..", "..", "_common"))
+            import foreign_hint  # noqa: E402
+            _foreign = foreign_hint.file_hint(md_path)
+            if _foreign is not None and _foreign["skill"] != "xdto-validate":
+                print(f"[ERROR] {_foreign['error']}")
+                sys.exit(1)
         print(f"[ERROR] Не найден Ext/Package.bin для пути: {package_path}")
         sys.exit(1)
 

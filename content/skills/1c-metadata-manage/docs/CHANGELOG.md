@@ -2,6 +2,37 @@
 
 The PowerShell tools under `tools/` are vendored from [Nikolay-Shirokov/cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills) (MIT). This file holds the per-document sync notes that used to close each `docs/*.md` (what each upstream sync changed, what was cross-checked and what stays deliberately local). It is maintainer history — nothing loads it during a task; the operational description of every tool lives in the domain doc named by each heading.
 
+## Local delta 2026-12-07 — upstream `b02dde9` (Python peers)
+
+The vendored upstream moved from `7e66636` to `b02dde9` (89 paths, 49 scripts). The registry of what
+differs from upstream is `adaptation.md`, section B; this entry lists only what the Python peers gained.
+
+- **Shared reference engine:** `tools/_common/metadata_refs.py` implements the *scan* half of the
+  upstream `tools/_common/MetadataReferences.ps1` (the rewrite half and `meta-copy` / `meta-rename`
+  stay PowerShell-only) — the full type map, derived XML/BSL type prefixes, manager and singular names, CommonModule handler tags and calls, form
+  slots, and the root `Configuration.xml` `<Properties>`. `meta-remove.py` now uses it: references are
+  matched case-insensitively with identifier boundaries, so `Catalog.Товары` no longer matches
+  `Catalog.ТоварыНаСкладах`, and a form slot is cleared only under `-Force`.
+- **Foreign-root hint:** every `*-validate.py` refuses a file of another metadata kind with the name of
+  the validator to use (shared `tools/_common/foreign_hint.py`, the canonical family body);
+  `epf-validate.py` accepts the `erf-validate` hint because one script validates both.
+- **File-infobase paths:** `-InfoBasePath` / `INFOBASE_PATH` / `-TempBasePath` accept a bare
+  `File="..."` / `File=...;` wrapper, refuse a compound connection string, a drive-relative `C:x` and an
+  inner quote, and strip trailing separators in a loop (canonical `ConvertTo-CleanPath`).
+
+PowerShell-only by upstream decision (no Python peer, declared by name in
+`tools/tests/python-ports-regression.py`): `db-fetch`, `cfe-update-from-bin`, `meta-copy`, `meta-rename`,
+plus `_common/WindowsFs.ps1` (Windows lock retries and diagnostics via Restart Manager — inapplicable on
+Linux; no Windows run is claimed).
+
+An unreadable XML/BSL in the tree stops `meta-remove` before any mutation (the canon's
+`ReadAllText` throws), and only the object's own directory is excluded from the scan.
+
+Focused evidence: `validator-hints-regression.py`, `db-ports-upstream-regression.py` (new path cases),
+`meta-ports-upstream-regression.py` (reference engine), `help-template-support-upstream-regression.py`
+(empty template), `python-ports-regression.py --python-only`. No platform or PowerShell-host run is
+claimed.
+
 ## Local delta 2026-12-06 — upstream `7e66636` (Python peers)
 
 The vendored upstream moved from `4a8f523` to `7e66636` (129 paths, 26 scripts). The Python peers were

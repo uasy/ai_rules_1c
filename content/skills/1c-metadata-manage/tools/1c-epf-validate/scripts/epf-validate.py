@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# epf-validate v1.12 — Validate 1C external data processor / report structure
+# epf-validate v1.14 — Validate 1C external data processor / report structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 # Synced with epf-validate.ps1 v1.12 (upstream 4a8f523): numeric format-version range
 # (2.17-2.21), no object commands, no manager module, check 11 (version of every stamped
@@ -121,6 +121,15 @@ def main():
 
     resolved_path = os.path.abspath(object_path)
     src_dir = os.path.dirname(resolved_path)
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+    import foreign_hint  # noqa: E402
+    _foreign = foreign_hint.file_hint(resolved_path)
+    # Canonical: this script validates both an EPF and an ERF, so the erf-validate
+    # hint is not foreign here.
+    if _foreign is not None and _foreign["skill"] not in ("epf-validate", "erf-validate"):
+        print(f"[ERROR] {_foreign['error']}")
+        sys.exit(1)
 
     # --- Output infrastructure ---
     detailed = args.Detailed

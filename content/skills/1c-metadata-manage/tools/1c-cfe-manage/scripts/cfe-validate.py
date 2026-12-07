@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cfe-validate v1.39 — Validate 1C configuration extension XML structure (CFE)
+# cfe-validate v1.41 — Validate 1C configuration extension XML structure (CFE)
 # Python port of cfe-validate.ps1 v1.39: checks 1-21 and -ConfigPath. Read-only:
 # the validated tree is never written. v1.39 adds check 21 (a borrowed Catalog /
 # ChartOfCharacteristicTypes with its own Ext/Predefined.xml needs PropertyState
@@ -1147,6 +1147,14 @@ def main():
         out_file = os.path.join(os.getcwd(), out_file)
 
     r = Reporter(max_errors, detailed=args.Detailed)
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+    import foreign_hint  # noqa: E402
+    _foreign = foreign_hint.file_hint(resolved_path)
+    if _foreign is not None and _foreign["skill"] != "cfe-validate":
+        r.error(_foreign["error"])
+        r.finalize(out_file)
+        sys.exit(1)
     # Local: both trees are read-only for this validator, including through -OutFile.
     r.protected_roots = [config_dir]
     if args.ConfigPath:

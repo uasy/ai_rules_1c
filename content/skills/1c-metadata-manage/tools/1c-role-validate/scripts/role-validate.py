@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# role-validate v1.10 — Validate 1C role Rights.xml structure
+# role-validate v1.12 — Validate 1C role Rights.xml structure
 # Licence and attribution: NOTICE.md of the 1c-metadata-manage skill.
 # Synced with role-validate.ps1 v1.10 (upstream 4a8f523): the 27-type rights tables with
 # ExternalDataSource and the data-history rights, nested-kind rights with parent owners,
@@ -171,6 +171,13 @@ def main():
                 rights_path = candidate
 
     resolved_path = os.path.abspath(rights_path)
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "_common"))
+    import foreign_hint  # noqa: E402
+    _foreign = foreign_hint.file_hint(resolved_path)
+    if _foreign is not None and _foreign["skill"] != "role-validate":
+        print(f"[ERROR] {_foreign['error']}")
+        sys.exit(1)
 
     # Auto-detect metadata: Roles/Name/Ext/Rights.xml → Roles/Name.xml
     ext_dir = os.path.dirname(resolved_path)
