@@ -1,4 +1,4 @@
-# 1C Extension Manage — Init, Borrow, Diff, Patch, Transfer, Validate, Build
+# 1C Extension Manage — Init, Borrow, Diff, Patch, Transfer, Validate, Build, Update from .cfe
 
 Comprehensive extension (CFE) management: create scaffold, borrow objects from configuration, analyze changes, generate method interceptors, check and transfer changes into the main configuration, validate correctness, compile XML sources to a deliverable `.cfe`.
 
@@ -393,7 +393,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manag
 
 | # | Check | Severity |
 |---|-------|----------|
-| 1 | XML well-formedness, MetaDataObject/Configuration, version | ERROR |
+| 1 | XML well-formedness, MetaDataObject/Configuration (foreign roots such as a base configuration `Configuration.xml` fail with a validator hint), version | ERROR |
 | 2 | InternalInfo: 7 ContainedObject, valid ClassId | ERROR |
 | 3 | Extension properties: ObjectBelonging=Adopted, Name, Purpose, NamePrefix, KeepMapping | ERROR |
 | 4 | Enum values: CompatibilityMode, DefaultRunMode, ScriptVariant, InterfaceCompatibilityMode | ERROR |
@@ -489,15 +489,51 @@ Each step reuses the corresponding `1c-db-ops` script — `cfe-build` is a thin 
 
 ---
 
+## 7. Update from Binary `.cfe` (`cfe-update-from-bin`)
+
+Updates an existing extension XML source directory — or imports a new one — directly from a binary `.cfe` file, producing Configurator XML identical to an infobase dump **without touching any working or test infobase**.
+
+```powershell
+# Preview exact file diff and verify extension identity without modifying sources
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-update-from-bin.ps1 -InputFile "release\МоёРасширение.cfe" -ExtensionPath "src\cfe\МоёРасширение" -DryRun
+
+# Apply update and run post-update validation against base configuration sources
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File skills/1c-metadata-manage/tools/1c-cfe-manage/scripts/cfe-update-from-bin.ps1 -InputFile "release\МоёРасширение.cfe" -ExtensionPath "src\cfe\МоёРасширение" -ConfigPath "src\cf"
+```
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `InputFile` (alias `CfeFile`) | Path to binary `.cfe` file (required) | — |
+| `ExtensionPath` (alias `OutputDir`) | Target extension XML source directory — existing to update, or new/empty to import (required) | — |
+| `V8Path` | Platform path (`1cv8.exe`, `ibcmd.exe`, `bin`, or version install dir) | `.dev.env` `PLATFORM_PATH` → auto-detect |
+| `Extension` | Expected extension name; refuses if `.cfe` internal `<Name>` differs (unless `-Force`). On `1cv8`, omitting it for a fresh import auto-detects the name from `.cfe` via temporary slot `TempCfeImport`; pass explicitly when asserting a name or using `ibcmd` | existing `<Name>` or auto from `.cfe` |
+| `ConfigPath` | Base configuration XML sources passed to `cfe-validate.ps1` | `.dev.env` `EXPORT_PATH` when valid |
+| `Format` | XML dump format: `Hierarchical` or `Plain` | `Hierarchical` |
+| `DryRun` | Stage `.cfe`, check identity, print `Added` / `Modified` / `Removed` / `Unchanged` plan without writing | off |
+| `Force` | Allow replacing an extension whose `<Name>` or root `uuid` changed (still refuses overwriting a main configuration) | off |
+| `NoValidate` | Skip post-update `cfe-validate.ps1` check | off |
+| `AdditionalV8Arguments` / `AdditionalIbcmdArguments` | Extra platform flags forwarded to temporary IB `db-*` launches | `.dev.env` `PLATFORM_ARGS` / `IBCMD_ARGS` |
+| `Json` | Emit structured JSON report (`status`, `mode`, `extensionName`, `extensionUuid`, `added`, `modified`, `removed`, `unchangedCount`, `validationStatus`) | off |
+
+### How it works and safety guards
+
+1. **Isolated temporary infobase:** creates a throwaway file infobase in `%TEMP%` (`db-create`), loads the `.cfe` with `-NoApplyCheck` (`db-load-cf`), dumps full XML into a staging folder (`db-dump-xml`), and removes the temporary infobase in `finally`. Works with both `1cv8.exe` and `ibcmd.exe`; never locks or modifies any real infobase.
+2. **Identity & main-config protection (`content/rules/extension-workspace.md → Preserve extension identity`):** refuses to write over a main configuration directory (`ObjectBelonging != Adopted` or no `ConfigurationExtensionPurpose`) and refuses if the binary unpacks as a non-extension. When updating existing sources, verifies `<Name>` and root `<Configuration uuid>` match; mismatches fail unless `-Force` is explicitly passed.
+3. **Safe metadata-only sync with rollback:** writes only `Added` / `Modified` files (SHA-256 comparison leaves unchanged files untouched), deletes stale 1C metadata files/empty directories removed in the `.cfe` (in `Plain` format strictly scoped to 1C `<MetadataKind>.<Name>.*` / `Configuration.*` files), and **preserves** non-1C files (`.git/`, `.gitignore`, `.gitattributes`, `README*`, `CHANGELOG*`, `LICENSE*`, `notes.txt`, `report.html`, `docs/`, etc.). File writes and deletions use `WindowsFs.ps1` lock retries/diagnostics and roll back from backup on error.
+4. **Post-update check:** runs sibling `cfe-validate.ps1` (in `Hierarchical` mode unless `-NoValidate`) and reports any findings alongside the sync summary.
+
+---
+
 ## Typical Extension Workflow
 
-The `init` step below is for a new extension only; an existing target starts from its current sources/backup and preserves its identity. Recheck root/graph mappings and evidence after a move, rename or restore.
+The `init` step below is for a new extension only; an existing target starts from its current sources/backup (or `cfe-update-from-bin` from a `.cfe` binary) and preserves its identity. Recheck root/graph mappings and evidence after a move, rename or restore.
 
 ```
 1c-cf-manage info <config>          — get base config version/compatibility
 1c-cfe-manage init                  — create extension scaffold
 1c-cfe-manage borrow               — borrow objects to modify
 1c-cfe-manage patch                 — generate interceptors
+1c-cfe-manage update-from-bin       — update/import extension sources from binary .cfe
 1c-cfe-manage validate -ConfigPath   — check correctness (source-level, against the source config)
 1c-cfe-manage diff                  — review extension changes (own edits vs BaseForm)
 1c-cfe-manage transfer -Mode check  — check transfer status against main configuration
@@ -508,4 +544,4 @@ The `init` step below is for a new extension only; an existing target starts fro
                                     — platform-level ladder, designer-batch-checks.md
 ```
 
-Scripts vendored from Nikolay-Shirokov/cc-1c-skills; sync history — `docs/CHANGELOG.md`.
+Scripts vendored from Nikolay-Shirokov/cc-1c-skills (plus local `cfe-update-from-bin.ps1`); sync history — `docs/CHANGELOG.md`.

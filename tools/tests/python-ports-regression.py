@@ -1137,6 +1137,75 @@ def _(work):
 
 # ------------------------------------------------- remove-form: XML style
 
+@case("remove-form: Windows directory lock keeps tree intact and reports locking process and PID")
+def _(work):
+    if os.name != "nt":
+        raise CaseSkipped("Windows NTFS directory-lock case")
+    import time as _time
+
+    # 1) Persistent lock on Ext/Form.xml -> rollback keeps original tree, stderr names WinError + exact PID.
+    src = os.path.join(work, "src-persist")
+    copy_fixture("epf-with-form", src)
+    before = snapshot_tree(src)
+    lock_target = os.path.join(src, "Obrabotka", "Forms", "MainForm", "Ext", "Form.xml")
+    ready = os.path.join(work, "py-rf-ready.flag")
+    locker_code = (
+        "import sys, time\n"
+        "f = open(sys.argv[1], 'rb')\n"
+        "open(sys.argv[2], 'w', encoding='utf-8').write('ok')\n"
+        "time.sleep(30)\n"
+        "f.close()\n"
+    )
+    locker = subprocess.Popen([sys.executable, "-c", locker_code, lock_target, ready])
+    try:
+        deadline = _time.monotonic() + 5.0
+        while not os.path.exists(ready) and _time.monotonic() < deadline:
+            _time.sleep(0.03)
+        assert_true(os.path.exists(ready), "locker child did not acquire handle")
+        run = run_python_tool(REMOVE_FORM_PY, ["-ObjectName", "Obrabotka", "-FormName", "MainForm", "-SrcDir", src, "-Force"], src)
+        assert_equal(1, run["exit_code"], f"locked remove-form.py must fail: {run['stdout']}")
+        assert_true(f"PID {locker.pid}" in run["stderr"], f"stderr missing locking PID {locker.pid}: {run['stderr']}")
+        assert_true("WinError" in run["stderr"], f"stderr missing WinError code: {run['stderr']}")
+        assert_true(not os.path.exists(os.path.join(src, QUARANTINE)), "empty quarantine must be cleaned on rollback")
+        assert_tree_identical(before, snapshot_tree(src), "tree after locked directory rename failure")
+    finally:
+        if locker.poll() is None:
+            locker.terminate()
+            try:
+                locker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                locker.kill()
+
+    # 2) Transient lock (0.35 s) -> retry clears it and removal succeeds.
+    src2 = os.path.join(work, "src-transient")
+    copy_fixture("epf-with-form", src2)
+    lock_target2 = os.path.join(src2, "Obrabotka", "Forms", "MainForm", "Ext", "Form.xml")
+    ready2 = os.path.join(work, "py-rf-ready2.flag")
+    locker_code2 = (
+        "import sys, time\n"
+        "f = open(sys.argv[1], 'rb')\n"
+        "open(sys.argv[2], 'w', encoding='utf-8').write('ok')\n"
+        "time.sleep(0.35)\n"
+        "f.close()\n"
+    )
+    locker2 = subprocess.Popen([sys.executable, "-c", locker_code2, lock_target2, ready2])
+    try:
+        deadline = _time.monotonic() + 5.0
+        while not os.path.exists(ready2) and _time.monotonic() < deadline:
+            _time.sleep(0.03)
+        assert_true(os.path.exists(ready2), "transient locker child did not acquire handle")
+        run2 = run_python_tool(REMOVE_FORM_PY, ["-ObjectName", "Obrabotka", "-FormName", "MainForm", "-SrcDir", src2, "-Force"], src2)
+        assert_equal(0, run2["exit_code"], f"transient lock should succeed after retry: {run2['stderr']}")
+        assert_true(not os.path.exists(os.path.join(src2, "Obrabotka", "Forms", "MainForm")), "form dir not removed")
+    finally:
+        if locker2.poll() is None:
+            locker2.terminate()
+            try:
+                locker2.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                locker2.kill()
+
+
 @case("remove-form: ChildObjects keeps its exact indentation for first / middle / last")
 def _(work):
     # Three forms so the removed one can be first, middle or last in the block.
@@ -3511,7 +3580,7 @@ def _(work):
 # ---------------------------------------------------------------- meta-validate
 
 
-@case("meta-validate: Configuration.xml is accepted but its Name is still checked")
+@case("meta-validate: Configuration.xml is accepted with a partial-validator warning and Name is still checked")
 def _(work):
     directory = os.path.join(work, "validate-configuration")
     copy_fixture("config-dump", directory)
@@ -3519,8 +3588,10 @@ def _(work):
     run = run_python_tool(META_VALIDATE_PY, ["-ObjectPath", target], directory)
     combined = run["stdout"] + run["stderr"]
     assert_equal(0, run["exit_code"], f"meta-validate rejected Configuration.xml: {combined}")
-    assert_true("Validation OK: Configuration." in combined,
-                f"no Configuration success verdict: {combined}")
+    assert_true("0 errors, 1 warnings" in combined,
+                f"expected 0 errors, 1 warnings verdict: {combined}")
+    assert_true("Wrong validator: this is a configuration root" in combined and "/cf-validate" in combined,
+                f"missing /cf-validate partial hint: {combined}")
 
     edit_text(target, "<Name>КонфM</Name>", "<Name>Invalid Name</Name>")
     invalid = run_python_tool(META_VALIDATE_PY, ["-ObjectPath", target], directory)
@@ -3529,6 +3600,86 @@ def _(work):
                 f"an invalid configuration Name was accepted: {combined}")
     assert_true("3. Properties: Name" in combined,
                 f"the invalid Name was not checked: {combined}")
+
+
+@case("meta-validate: foreign-root hint, batch partial/OutFile hash and PS1/PY routing-map parity")
+def _(work):
+    directory = os.path.join(work, "validate-routing")
+    copy_fixture("config-dump", directory)
+    base_cfg = os.path.join(directory, "Configuration.xml")
+    ext_dir = os.path.join(directory, "ext")
+    os.makedirs(ext_dir, exist_ok=True)
+    ext_cfg = os.path.join(ext_dir, "Configuration.xml")
+    with open(ext_cfg, "w", encoding="utf-8-sig") as handle:
+        handle.write(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">\n'
+            '\t<Configuration uuid="11111111-1111-1111-1111-111111111111">\n'
+            '\t\t<Properties>\n'
+            '\t\t\t<ObjectBelonging>Adopted</ObjectBelonging>\n'
+            '\t\t\t<Name>TestExt</Name>\n'
+            '\t\t\t<ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>\n'
+            '\t\t</Properties>\n'
+            '\t\t<ChildObjects/>\n'
+            '\t</Configuration>\n'
+            '</MetaDataObject>\n'
+        )
+    form_xml = os.path.join(directory, "Form.xml")
+    with open(form_xml, "w", encoding="utf-8-sig") as handle:
+        handle.write('<?xml version="1.0" encoding="UTF-8"?>\n<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.17"/>\n')
+
+    # Foreign root rejected with hint
+    r_form = run_python_tool(META_VALIDATE_PY, ["-ObjectPath", form_xml], directory)
+    c_form = r_form["stdout"] + r_form["stderr"]
+    assert_true(r_form["exit_code"] != 0, f"meta-validate.py accepted Form.xml: {c_form}")
+    assert_true("Wrong validator: this is a managed form" in c_form and "/form-validate" in c_form,
+                f"missing /form-validate hint: {c_form}")
+
+    # Batch mode: partial counter + hashed OutFile prevents same-leaf collisions
+    cat_xml = os.path.join(directory, "Catalogs", "TestCatalog.xml")
+    out_dir = os.path.join(directory, "batch-out")
+    os.makedirs(out_dir, exist_ok=True)
+    out_base = os.path.join(out_dir, "report.txt")
+    r_batch = run_python_tool(
+        META_VALIDATE_PY,
+        ["-ObjectPath", f"{cat_xml}|{base_cfg}|{ext_cfg}", "-OutFile", out_base],
+        directory,
+    )
+    c_batch = r_batch["stdout"] + r_batch["stderr"]
+    assert_equal(0, r_batch["exit_code"], f"meta-validate.py batch failed: {c_batch}")
+    assert_true("3 objects, 1 passed, 0 failed, 2 partial (wrong validator)" in c_batch,
+                f"unexpected batch summary: {c_batch}")
+    cfg_reports = [n for n in os.listdir(out_dir) if n.startswith("report_Configuration_") and n.endswith(".txt")]
+    assert_equal(2, len(cfg_reports), f"expected 2 distinct hashed Configuration reports, got: {cfg_reports}")
+
+    # Cross-port parity of Get-ForeignValidatorHint (PS1) vs foreign_validator_hint (PY)
+    with open(META_VALIDATE_PS1, encoding="utf-8-sig") as handle:
+        ps_text = handle.read()
+    with open(META_VALIDATE_PY, encoding="utf-8-sig") as handle:
+        py_text = handle.read()
+    ps_fn = re.search(r"function Get-ForeignValidatorHint\(\$Root, \$Path\) \{[\s\S]*?\n\}", ps_text)
+    py_fn = re.search(r"def foreign_validator_hint\(root, path=None\):[\s\S]*?\n(?=\S)", py_text)
+    assert_true(ps_fn is not None and py_fn is not None, "could not locate foreign validator hint functions")
+
+    def parse_ps_map(body, name):
+        block = re.search(rf"\${name}\s*=\s*@\{{([\s\S]*?)\n\s*\}}", body)
+        assert_true(block is not None, f"missing PS1 map ${name}")
+        return {m.group(1).lower(): (m.group(2), m.group(3))
+                for m in re.finditer(r'"([^"]+)"\s*=\s*@\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)', block.group(1))}
+
+    def parse_py_map(body, name):
+        block = re.search(rf"{name}\s*=\s*\{{([\s\S]*?)\n\s*\}}", body)
+        assert_true(block is not None, f"missing PY map {name}")
+        return {m.group(1).lower(): (m.group(2), m.group(3))
+                for m in re.finditer(r'"([^"]+)"\s*:\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)', block.group(1))}
+
+    assert_equal(parse_ps_map(ps_fn.group(0), "typeHints"), parse_py_map(py_fn.group(0), "type_hints"),
+                 "type_hints mismatch between PS1 and PY")
+    assert_equal(parse_ps_map(ps_fn.group(0), "rootHints"), parse_py_map(py_fn.group(0), "root_hints"),
+                 "root_hints mismatch between PS1 and PY")
+    ps_targets = set(re.findall(r"[a-z][a-z0-9-]*-validate", ps_fn.group(0)))
+    py_targets = set(re.findall(r"[a-z][a-z0-9-]*-validate", py_fn.group(0)))
+    assert_equal(ps_targets, py_targets, "validator targets mismatch between PS1 and PY")
 
 
 INLINE_FORM_DESCRIPTOR = (

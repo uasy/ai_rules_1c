@@ -1,6 +1,6 @@
 ---
 name: 1c-metadata-manage
-description: "Create, edit, validate and remove 1C metadata — catalogs, documents, registers, enums, managed forms, SKD, MXL, roles, EPF/ERF, CFE, CF, databases, subsystems, command interfaces, templates. Use for any change to 1C metadata structure."
+description: "Create, edit, copy, rename, validate and remove 1C metadata — catalogs, documents, registers, enums, managed forms, SKD, MXL, roles, EPF/ERF, CFE, CF, databases, subsystems, command interfaces, templates. Use for any change to 1C metadata structure."
 ---
 
 # 1C Metadata Manage — Skill Dispatch
@@ -35,7 +35,7 @@ The same convention applies to `docs/*.md` references like `skills/1c-metadata-m
 
 ## Runtime selection — Windows / Linux / macOS
 
-XML saving in `form-edit`, `form-add`, `remove-form`, `form-compile` registration, `meta-edit`, `cf-edit`, `cfe-borrow` registration/merge, `skd-edit`, `subsystem-edit`, `subsystem-compile` registration, `interface-edit`, `role-edit`, `add-template` and `add-help` retains the input CRLF/LF style and uses Configurator's compact empty tags (`<Tag/>`). Formatting-only changes should not be repaired by a global replacement that can alter literal XML in comments or CDATA.
+XML saving in `form-edit`, `form-add`, `remove-form`, `form-compile` registration, `meta-edit`, `meta-copy`, `meta-rename`, `cf-edit`, `cfe-borrow` registration/merge, `skd-edit`, `subsystem-edit`, `subsystem-compile` registration, `interface-edit`, `role-edit`, `add-template` and `add-help` retains the input CRLF/LF style and uses Configurator's compact empty tags (`<Tag/>`). Formatting-only changes should not be repaired by a global replacement that can alter literal XML in comments or CDATA.
 
 On Windows use the shipped `.ps1` entry points, started as `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script>.ps1 …`: on a machine with the default Restricted policy Windows PowerShell 5.1 refuses a plain `-File` run ("running scripts is disabled on this system"), and `-ExecutionPolicy Bypass` is the per-process fix that changes no machine setting. Before selecting a Linux/macOS runtime, using a Python port, or resolving a missing runtime, read [runtime-selection.md](docs/runtime-selection.md) for the exact supported commands and limitations. A missing runtime never permits hand-editing metadata XML.
 
@@ -53,7 +53,7 @@ Delegate to the **`1c-metadata-manager`** subagent (`content/agents/metadata-man
 
 | Task domain | Read before the operation |
 |---|---|
-| Metadata objects — create, edit, analyze, decompile, remove, validate | [meta-manage.md](docs/meta-manage.md) |
+| Metadata objects — create, edit, copy, rename, analyze, decompile, remove, validate | [meta-manage.md](docs/meta-manage.md) |
 | UUID integrity — duplicate identities in an XML dump | [uuid-check.md](docs/uuid-check.md) |
 | Managed forms — design, create, edit, analyze, decompile, validate | [form-manage.md](docs/form-manage.md) |
 | User-facing layout of a managed form, DCS report variant or MXL print form | `content/skills/1c-form-design/SKILL.md` |
@@ -66,10 +66,10 @@ Delegate to the **`1c-metadata-manager`** subagent (`content/agents/metadata-man
 | External processors/reports (EPF/ERF) — scaffold, build, dump, validate | [epf-manage.md](docs/epf-manage.md) |
 | BSP/SSL registration and commands | [bsp-manage.md](docs/bsp-manage.md) |
 | Configuration (CF) and complete dump integrity (CF/CFE) — create, edit, analyze, validate | [cf-manage.md](docs/cf-manage.md) |
-| Extensions (CFE) — create, borrow, diff, patch, transfer, validate | [cfe-manage.md](docs/cfe-manage.md) |
+| Extensions (CFE) — create, borrow, diff, patch, transfer, validate, update/import from binary `.cfe` (auto-name verified on `1cv8`; pass `-Extension` for `ibcmd`) | [cfe-manage.md](docs/cfe-manage.md) |
 | Vendor support state — "на замке", editability, off-support | [support-manage.md](docs/support-manage.md) |
 | XDTO packages — analyze, create from XSD, export, edit, validate | [xdto-manage.md](docs/xdto-manage.md) |
-| Databases — create, run, load, dump, DT backup, extensions in the infobase (list, check, properties, delete), Designer check ladder, DBMS infobase via ibcmd | [db-manage.md](docs/db-manage.md) |
+| Databases — create, run, load, dump, isolated `.build/` snapshot (`db-fetch`), DT backup, extensions in the infobase (list, check, properties, delete), Designer check ladder, DBMS infobase via ibcmd | [db-manage.md](docs/db-manage.md) |
 | Subsystems — create, edit, analyze, validate | [subsystem-manage.md](docs/subsystem-manage.md) |
 | Command interface — edit, validate | [interface-manage.md](docs/interface-manage.md) |
 | Templates/layouts management — add, remove | [template-manage.md](docs/template-manage.md) |

@@ -1,4 +1,6 @@
 .dev.env
+.build/
+.wt/
 node_modules/
 __pycache__/
 tools/tests/evals/

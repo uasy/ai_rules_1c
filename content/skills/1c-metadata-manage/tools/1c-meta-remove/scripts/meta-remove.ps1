@@ -1,8 +1,11 @@
-﻿# meta-remove v1.15 — Remove metadata object from 1C configuration dump
+﻿# meta-remove v1.17 — Remove metadata object from 1C configuration dump
 # Source: https://github.com/Nikolay-Shirokov/cc-1c-skills
 # Local: the support guard reads .dev.env SUPPORT_GUARD first (.v8-project.json
 # editingAllowedCheck is the fallback) and fails closed on an unreadable
 # Ext/ParentConfigurations.bin; other guard errors are reported on stderr.
+# Local: reference check uses shared tools/_common/MetadataReferences.ps1
+# (case-insensitive BSL/XML matching with identifier boundaries, full derived
+# XML type matrix, and root Configuration.xml <Properties> assignments).
 [CmdletBinding(PositionalBinding=$false)]
 param(
 	[Parameter(Mandatory)]
@@ -21,50 +24,16 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-# --- Type → plural directory mapping ---
+# --- Shared metadata type maps & reference check engine ---
 
-$typePluralMap = @{
-	"Catalog"                    = "Catalogs"
-	"Document"                   = "Documents"
-	"Enum"                       = "Enums"
-	"Constant"                   = "Constants"
-	"InformationRegister"        = "InformationRegisters"
-	"AccumulationRegister"       = "AccumulationRegisters"
-	"AccountingRegister"         = "AccountingRegisters"
-	"CalculationRegister"        = "CalculationRegisters"
-	"ChartOfAccounts"            = "ChartsOfAccounts"
-	"ChartOfCharacteristicTypes" = "ChartsOfCharacteristicTypes"
-	"ChartOfCalculationTypes"    = "ChartsOfCalculationTypes"
-	"BusinessProcess"            = "BusinessProcesses"
-	"Task"                       = "Tasks"
-	"ExchangePlan"               = "ExchangePlans"
-	"DocumentJournal"            = "DocumentJournals"
-	"Report"                     = "Reports"
-	"DataProcessor"              = "DataProcessors"
-	"CommonModule"               = "CommonModules"
-	"ScheduledJob"               = "ScheduledJobs"
-	"EventSubscription"          = "EventSubscriptions"
-	"HTTPService"                = "HTTPServices"
-	"WebService"                 = "WebServices"
-	"DefinedType"                = "DefinedTypes"
-	"Role"                       = "Roles"
-	"Subsystem"                  = "Subsystems"
-	"CommonForm"                 = "CommonForms"
-	"CommonTemplate"             = "CommonTemplates"
-	"CommonPicture"              = "CommonPictures"
-	"CommonAttribute"            = "CommonAttributes"
-	"SessionParameter"           = "SessionParameters"
-	"FunctionalOption"           = "FunctionalOptions"
-	"FunctionalOptionsParameter" = "FunctionalOptionsParameters"
-	"Sequence"                   = "Sequences"
-	"FilterCriterion"            = "FilterCriteria"
-	"SettingsStorage"            = "SettingsStorages"
-	"XDTOPackage"                = "XDTOPackages"
-	"WSReference"                = "WSReferences"
-	"StyleItem"                  = "StyleItems"
-	"Language"                   = "Languages"
-	"ExternalDataSource"         = "ExternalDataSources"
+$__metaRefsHelper = Join-Path $PSScriptRoot '../../_common/MetadataReferences.ps1'
+if (-not (Test-Path -LiteralPath $__metaRefsHelper -PathType Leaf)) {
+	Write-Host "[ERROR] Shared helper not found: $__metaRefsHelper"
+	exit 1
 }
+. $__metaRefsHelper
+
+$typePluralMap = (Get-1CMetaTypeMaps).TypePluralMap
 
 # --- Resolve paths ---
 
@@ -395,160 +364,31 @@ if (-not $hasXml -and -not $hasDir) {
 	}
 }
 
-# --- 2. Reference check ---
+# --- 2. Reference check (shared engine: tools/_common/MetadataReferences.ps1) ---
 
 Write-Host ""
 Write-Host "--- Reference check ---"
 
-# Build search patterns based on object type
-
-# Type → reference type name (used in XML <v8:Type> elements)
-$typeRefNames = @{
-	"Catalog"                    = @("CatalogRef","CatalogObject")
-	"Document"                   = @("DocumentRef","DocumentObject")
-	"Enum"                       = @("EnumRef")
-	"ExchangePlan"               = @("ExchangePlanRef","ExchangePlanObject")
-	"ChartOfAccounts"            = @("ChartOfAccountsRef","ChartOfAccountsObject")
-	"ChartOfCharacteristicTypes" = @("ChartOfCharacteristicTypesRef","ChartOfCharacteristicTypesObject")
-	"ChartOfCalculationTypes"    = @("ChartOfCalculationTypesRef","ChartOfCalculationTypesObject")
-	"BusinessProcess"            = @("BusinessProcessRef","BusinessProcessObject")
-	"Task"                       = @("TaskRef","TaskObject")
-}
-
-# Type → Russian manager name (used in BSL code: Справочники.Товары)
-$typeRuManager = @{
-	"Catalog"                    = "Справочники"
-	"Document"                   = "Документы"
-	"Enum"                       = "Перечисления"
-	"Constant"                   = "Константы"
-	"InformationRegister"        = "РегистрыСведений"
-	"AccumulationRegister"       = "РегистрыНакопления"
-	"AccountingRegister"         = "РегистрыБухгалтерии"
-	"CalculationRegister"        = "РегистрыРасчета"
-	"ChartOfAccounts"            = "ПланыСчетов"
-	"ChartOfCharacteristicTypes" = "ПланыВидовХарактеристик"
-	"ChartOfCalculationTypes"    = "ПланыВидовРасчета"
-	"BusinessProcess"            = "БизнесПроцессы"
-	"Task"                       = "Задачи"
-	"ExchangePlan"               = "ПланыОбмена"
-	"Report"                     = "Отчеты"
-	"DataProcessor"              = "Обработки"
-	"DocumentJournal"            = "ЖурналыДокументов"
-	"CommonModule"               = $null
-}
-
-$searchPatterns = @()
-
-# 1) XML type references: CatalogRef.Name, CatalogObject.Name
-if ($typeRefNames.ContainsKey($objType)) {
-	foreach ($refName in $typeRefNames[$objType]) {
-		$searchPatterns += "$refName.$objName"
-	}
-}
-
-# 2) BSL code references: Справочники.Name, Catalogs.Name
-$ruMgr = $typeRuManager[$objType]
-if ($ruMgr) {
-	$searchPatterns += "$ruMgr.$objName"
-}
-# English manager = plural directory name
-$searchPatterns += "$typePlural.$objName"
-
-# 2а) Внешний источник данных: ссылки на сам источник и на его таблицы
-if ($objType -eq "ExternalDataSource") {
-	$searchPatterns += "ExternalDataSource.$objName."
-	$searchPatterns += "ВнешниеИсточникиДанных.$objName"
-	$searchPatterns += "ExternalDataSources.$objName"
-}
-if ($edsSource) {
-	$searchPatterns += "ExternalDataSource.$edsSource.Table.$objName"
-	$searchPatterns += "ExternalDataSourceTableRef.$edsSource.$objName"
-	$searchPatterns += "ВнешниеИсточникиДанных.$edsSource.Таблицы.$objName"
-}
-
-# 3) CommonModule: method calls in BSL (ModuleName.)
-if ($objType -eq "CommonModule") {
-	$searchPatterns += "$objName."
-}
-
-# 4) ScheduledJob/EventSubscription handler references
-if ($objType -eq "CommonModule") {
-	$searchPatterns += "<Handler>$objName."
-	$searchPatterns += "<MethodName>$objName."
-}
+$targetRef = if ($edsSource) { "ExternalDataSource.$edsSource.Table.$objName" } else { "${objType}.${objName}" }
 
 # Exclude object's own files from search
-$excludeDirs = @()
-if ($hasDir) { $excludeDirs += $objDir }
+$excludeDirPrefixes = @()
+if ($hasDir) {
+	$excludeDirPrefixes += ($objDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar)
+}
 $excludeFile = ""
 if ($hasXml) { $excludeFile = $objXml }
 
-# Ссылки на формы удаляемого объекта: слоты вида <DefaultListForm>, <ChoiceForm>,
-# <SettingsStorage>, элемент начальной страницы. Их, в отличие от типов и вызовов в .bsl,
-# можно починить однозначно — пустой слот легален, — поэтому -Force их чистит.
-$formSlotRe = [regex]("<([A-Za-z0-9_.]+)>(" + [regex]::Escape("${objType}.${objName}") + "\.Form\.[^<]+|" + [regex]::Escape("CommonForm.${objName}") + ")</")
-$formSlotFiles = @{}
+$scanResult = Find-1CMetadataReferences `
+	-ConfigDir $ConfigDir `
+	-ObjType $objType `
+	-ObjName $objName `
+	-EdsSource $edsSource `
+	-ExcludeFile $excludeFile `
+	-ExcludeDirPrefixes $excludeDirPrefixes
 
-# Search all XML and BSL files
-$references = @()
-$searchExtensions = @(".xml", ".bsl")
-
-# EnumerateFiles одним проходом, а не Get-ChildItem -Recurse дважды: на ERP (73 904 XML)
-# обход обёртками занимает 180 с против 47 с, а проходов было два.
-$typeNameRef = "${objType}.${objName}"
-foreach ($filePath in [System.IO.Directory]::EnumerateFiles($ConfigDir, "*.*", [System.IO.SearchOption]::AllDirectories)) {
-	$ext = [System.IO.Path]::GetExtension($filePath).ToLowerInvariant()
-	if ($searchExtensions -notcontains $ext) { continue }
-
-	# Skip own files
-	if ($excludeFile -and $filePath -eq $excludeFile) { continue }
-	if ($excludeDirs.Count -gt 0) {
-		$skip = $false
-		foreach ($ed in $excludeDirs) {
-			if ($filePath.StartsWith($ed)) { $skip = $true; break }
-		}
-		if ($skip) { continue }
-	}
-
-	$relPath = $filePath.Substring($ConfigDir.Length + 1)
-	# Auto-cleaned: ChildObjects в Configuration.xml и состав подсистем. Сам Configuration.xml
-	# при этом НЕ слепая зона — его form-слоты (DefaultReportForm и соседи) не чистятся
-	# автоматически и раньше терялись молча.
-	$isConfigXml = ($relPath -eq "Configuration.xml")
-	$isAutoCleaned = $isConfigXml -or ($relPath -eq "ConfigDumpInfo.xml") -or $relPath.StartsWith("Subsystems")
-
-	$content = [System.IO.File]::ReadAllText($filePath, [System.Text.Encoding]::UTF8)
-
-	if ($ext -eq ".xml") {
-		$slotMatches = $formSlotRe.Matches($content)
-		if ($slotMatches.Count -gt 0) {
-			$formSlotFiles[$filePath] = $relPath
-			foreach ($m in $slotMatches) {
-				$references += @{ File = $relPath; Pattern = "<$($m.Groups[1].Value)>$($m.Groups[2].Value)"; FormSlot = $true }
-			}
-		}
-	}
-
-	if ($isAutoCleaned) { continue }
-
-	# Общие паттерны ищем в тексте БЕЗ form-слотов: «Catalog.Товары» есть внутри
-	# «Catalog.Товары.Form.X», и файл со слотом попадал бы в список дважды. Вырезаем слоты,
-	# а не пропускаем файл целиком — иначе настоящая ссылка рядом со слотом осталась бы
-	# незамеченной, а её, в отличие от слота, автоматически не починить.
-	$contentNoSlots = if ($formSlotFiles.ContainsKey($filePath)) { $formSlotRe.Replace($content, "") } else { $content }
-
-	$matched = $false
-	foreach ($pat in $searchPatterns) {
-		if ($contentNoSlots.Contains($pat)) {
-			$references += @{ File = $relPath; Pattern = $pat }
-			$matched = $true
-			break  # one match per file is enough
-		}
-	}
-	if ($ext -eq ".xml" -and -not $matched -and $contentNoSlots.Contains($typeNameRef)) {
-		$references += @{ File = $relPath; Pattern = $typeNameRef }
-	}
-}
+$references = @($scanResult.References)
+$formSlotFiles = $scanResult.FormSlotFiles
 
 if ($references.Count -gt 0) {
 	Write-Host "[WARN]  Found $($references.Count) reference(s) to ${objType}.${objName}:"
@@ -688,14 +528,14 @@ function Remove-FromSubsystems {
 		$ssName = if ($ssNameNode) { $ssNameNode.InnerText } else { $xmlFile.BaseName }
 
 		# Content items are <v8:Value>Type.Name</v8:Value>
-		$targetRef = "${objType}.${objName}"
+		$subTargetRef = $script:targetRef
 		$modified = $false
 
 		foreach ($item in @($contentNode.ChildNodes)) {
 			if ($item.NodeType -ne 'Element') { continue }
 			$val = $item.InnerText.Trim()
 			# Content format: "Subsystem.X" or "Catalog.X" etc.
-			if ($val -eq $targetRef) {
+			if ($val -eq $subTargetRef) {
 				$script:subsystemsFound++
 				if (-not $DryRun) {
 					$prev = $item.PreviousSibling
@@ -778,7 +618,7 @@ if ($formSlotFiles.Count -gt 0) {
 			$val = $node.InnerText.Trim()
 			if (-not $val) { continue }
 			# Сравнение регистронезависимое — как у платформы (в py-порту .lower()).
-			if ($val -ne "CommonForm.$objName" -and -not $val.StartsWith("${objType}.${objName}.Form.")) { continue }
+			if (-not (Test-1CFormSlotValue -Val $val -ObjType $objType -ObjName $objName -TargetRef $targetRef)) { continue }
 
 			$parent = $node.ParentNode
 			if ($node.LocalName -eq "Form" -and $parent -and $parent.LocalName -eq "Item") {
@@ -807,8 +647,16 @@ Write-Host ""
 Write-Host "--- Files ---"
 
 if (-not $KeepFiles) {
+	$__winFs = Join-Path $PSScriptRoot '../../_common/WindowsFs.ps1'
+	$__hasWinFs = Test-Path -LiteralPath $__winFs
+	if ($__hasWinFs -and -not $DryRun) { . $__winFs }
+
 	if ($hasDir -and -not $DryRun) {
-		Remove-Item $objDir -Recurse -Force
+		if ($__hasWinFs) {
+			Remove-1CPathWithLockDiag -Path $objDir -Recurse -Operation 'удаление каталога объекта метаданных'
+		} else {
+			Remove-Item -LiteralPath $objDir -Recurse -Force
+		}
 		Write-Host "[OK]    Deleted directory: $typePlural/$objName/"
 		$actions++
 	} elseif ($hasDir) {
@@ -817,7 +665,11 @@ if (-not $KeepFiles) {
 	}
 
 	if ($hasXml -and -not $DryRun) {
-		Remove-Item $objXml -Force
+		if ($__hasWinFs) {
+			Remove-1CPathWithLockDiag -Path $objXml -Operation 'удаление XML-файла объекта метаданных'
+		} else {
+			Remove-Item -LiteralPath $objXml -Force
+		}
 		Write-Host "[OK]    Deleted file: $typePlural/$objName.xml"
 		$actions++
 	} elseif ($hasXml) {
