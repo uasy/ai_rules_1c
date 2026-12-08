@@ -113,6 +113,15 @@ In this order, and before repeating anything:
 An environment the tools cannot fix — the server not running, the screen locked, the infobase held
 by a foreign process — is reported to the operator, not worked around.
 
+A debug sequence spans several calls — the server is started, code runs, the log is read — and the
+server has to be alive for all of them. When DSH runs Bash under its local `bwrap` sandbox, each
+call gets its own private PID namespace, so a server started by one call ends with it: keep it as a
+managed background job whose
+command stays in the foreground and stops the server from that call or its trap, or have it started
+on the host, outside the sandbox. `job_kill` on its own ends the processes without an orderly
+`ibsrv` shutdown, so it is the fallback, not the plan —
+[../1c-ibsrv-ops/SKILL.md](../1c-ibsrv-ops/SKILL.md), «Lifecycle and the shell that starts it».
+
 ## Related
 
 - `1c-ui-testing` — UI scenarios; its runner uses `ib-errors.py` of this skill for diagnostics.

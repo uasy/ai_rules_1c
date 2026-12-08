@@ -130,7 +130,11 @@ scratchpad; в репозиторий он не кладётся (третий �
   Абзац в Gate 3a укорачивать, а не расширять.
 - `content/skills/1c-ibsrv-ops/` — автономный сервер 1С (`ibsrv`) как публикация тестовой базы
   (`1c-test-debug`, `1c-ui-testing`); ключ `IBSRV_DIR` — блоком в `.dev.env.example` после
-  `INFOBASE_PUBLISH_URL` (установщик создаёт `.dev.env` из примера).
+  `INFOBASE_PUBLISH_URL` (установщик создаёт `.dev.env` из примера). Раздел «Lifecycle and the
+  shell that starts it» — про приватный PID namespace sandbox-вызова DSH (bwrap `--unshare-pid`
+  `--die-with-parent`): сервер не переживает вызов, который его запустил, а управляемый job
+  держит namespace живым, пока живёт его процесс; вне sandbox действует обычное поведение
+  `setsid`/`--daemon`. Формулировка намеренно условная — это свойство песочницы, а не Unix.
 - `content/skills/openspec-agents/` — работа над изменением OpenSpec с агентами и неинтерактивный запуск
   агента; `content/skills/audit-review/` — проверка содержимого перед коммитом.
 - `content/agents/extension-analyst.md`, `content/agents/openspec-tester.md`,

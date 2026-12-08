@@ -46,6 +46,43 @@ server nobody started means every check reports «сервер не отвеча
 Creating the base and the server configuration, the publication block for extension services and
 several instances on one machine — [docs/setup.md](docs/setup.md).
 
+## Lifecycle and the shell that starts it
+
+`start` spawns the server with `setsid` and waits for `ready` in `ibsrv.log`; `status` finds the
+process by name and by the exact `--data=<IBSRV_DIR>/data` argument, so one infobase directory that
+is a prefix of another is not mistaken for it. Both work inside the process namespace of the shell
+that ran them.
+
+When DSH runs Bash under its local `bwrap` sandbox (`dsh-sandbox-local`), each call gets its own
+private PID namespace (`--unshare-pid --die-with-parent`), so a server started by one call ends with
+that call: the next call reports
+`NOT RUNNING`, the ports are free and `start` succeeds again. `setsid` does not change that, and
+neither does the platform's `--daemon`: the daemon stays in the same namespace, and it closes stdio,
+so `ibsrv.py` would read an empty log and never see `ready` (`-d` is `--data`, not the daemon).
+Outside the sandbox — an ordinary host shell — the server persists between calls.
+
+**Run the whole cycle in one call** — `ibsrv.py start`, the client work, `ibsrv.py stop` in the same
+command. The server is then up for the clients, and the orderly stop (database shutdown, removal of
+the stale `lock.pid`) runs while its owner still exists.
+
+**A server that must outlive the call** — a debug or UI sequence spread over several calls — is a
+managed background job: a command that starts the server and stays in the foreground itself (a
+waiter or a wrapper), never a `start` that returns and leaves nothing running. The job belongs to
+the session that started it: it appears in `job_list` and is stopped by `job_kill` only there, and
+the session's own teardown ends it. `job_kill` terminates the namespace's processes without an
+orderly `ibsrv` shutdown, so it can leave `lock.pid` and a half-applied update behind — prefer
+`ibsrv.py stop` inside the owning call or in its trap, and keep `job_kill` as the fallback. A later
+call cannot stop the server either: a private namespace hides it, so `pgrep` and `ibsrv.py status`
+report `NOT RUNNING` and `stop` has no pid to work with. Do not rely on `nohup`/`setsid` to keep a
+server alive: they cannot escape this namespace. Outside it — a host shell — a detached server does
+survive, and then it is untracked: no bookkeeping owns it and it holds the ports and the database
+lock until someone stops it there.
+
+A private namespace sees only its own processes — a sibling call and the host are invisible from
+inside it, while the host sees this call's processes. Ports busy while `status` reports `NOT RUNNING`
+therefore mean the server lives elsewhere — another session, the host. Report it to the operator: do
+not start a second server around it and do not kill a pid guessed from a port.
+
 ## Order of work
 
 1. **Before anything that uses the infobase** — `ibsrv.py status`. A server that is not running is

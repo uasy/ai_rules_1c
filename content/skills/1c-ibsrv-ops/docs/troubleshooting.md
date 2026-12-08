@@ -72,6 +72,39 @@ says «Национальные настройки информационной 
 **Fix.** Create the base with an explicit locale: `ibcmd infobase create --locale=ru_RU …`.
 An existing base is repaired by opening it once in Designer.
 
+## The server does not survive the call that started it
+
+**Symptom.** `ibsrv.py start` reports `running, pid N` and `status` in the same call agrees; the next
+call reports `NOT RUNNING`, `pgrep -x ibsrv` is empty, the ports are free.
+
+**Cause.** When DSH runs Bash under its local `bwrap` sandbox (`dsh-sandbox-local`), each call gets
+its own private PID namespace (`--unshare-pid --die-with-parent`): the server is a child of that
+namespace and ends with it.
+`setsid` does not help, and neither does the platform's `--daemon` — it stays in the same namespace
+and closes stdio, so `ibsrv.py` sees an empty log and never reports `ready` (`-d` is `--data`, not
+the daemon). Outside the sandbox this does not happen: an ordinary host shell keeps the server.
+
+**Fix.** Run the whole cycle in one call — `ibsrv.py start`, the work, `ibsrv.py stop`. A server
+that has to live through several calls is a managed background job whose command stays in the
+foreground (a waiter or a wrapper), stopped by `ibsrv.py stop` in that owning call and by
+`job_kill` only as a fallback — [../SKILL.md](../SKILL.md), «Lifecycle and the shell that starts it».
+
+## `status` says NOT RUNNING while the ports are busy
+
+**Symptom.** `ibsrv.py status` reports `NOT RUNNING`, `pgrep -x ibsrv` is empty, the publication
+answers, and `ibsrv.py start` fails with `Ошибка открытия порта '1541' … Address already in use`.
+`ibcmd` refuses to work: the database is held exclusively.
+
+**Cause.** The server runs outside this call's PID namespace — another session or the host. It holds
+the ports and the database lock, but nothing visible from here points at it, so it cannot be
+attributed or stopped from this call.
+
+**Fix.** Do not start a second server and do not reload an extension around it. Report the busy
+ports to the operator and have the server stopped where it was started. A private namespace does not
+see a sibling call or the host (the host does see this call's processes), so `status` and `pgrep`
+cannot find that server here; a pid guessed from a port is not evidence of ownership and must not be
+killed.
+
 ## Commands that mislead
 
 - **`ibcmd --pid` comes before the mode:** `ibcmd --pid=<pid> session list`, not
