@@ -198,7 +198,7 @@ scratchpad; в репозиторий он не кладётся (третий �
 | `install-files-update.py` | Таймер systemd пользователя вместо задачи планировщика; зеркалирование на Python вместо `robocopy /MIR`, неизменённые файлы не перезаписываются; отказ на симлинках; `1cv8` — `PLATFORM_PATH/bin/1cv8` или `PLATFORM_PATH/1cv8` | У `.ps1` нет Linux-варианта; таймер, как и задача Windows, работает только в сеансе пользователя. В `content/commands/installfilesupdatescript.md` — абзац «**Linux.**» и раздел «Linux»; текст апстрима не тронут |
 | `mxl-render.py` | Не порт GDI+: собственный приблизительный бэкенд (SVG + предустановленный headless Chrome/Chromium), метрики текста браузерные | PNG — эскиз; вердикт по ширине A4 считается по платформенным единицам, а не по пикселям; визуальный паритет с Windows не проверен. Настоящее отклонение, не кандидат в support |
 | `meta-compile.py` | Целочисленные поля `schedule` проверяются по сырому значению (пробелы не обрезаются — как у канона), но класс цифр — ASCII `[0-9]`, тогда как `\d` в .NET шире | Канон всё равно конвертирует значение в ASCII-число, поэтому правило не расширяется; проверено `tools/tests/meta-compile-schedule-regression.py` |
-| `_common/metadata_refs.py` | Наше: поисковый движок ссылок для `meta-remove.py` — таблицы типов и производных префиксов, поиск в XML/BSL с границами идентификатора без учёта регистра, слоты форм, `<Properties>` корневой `Configuration.xml`. Непереносимая половина канона (перезапись ссылок) и её потребители `meta-copy` / `meta-rename` остаются PowerShell-only | Не вендорский файл: сверяется с `_common/MetadataReferences.ps1` по таблицам и порядку обхода, а не «пинится» на коммит. Границы слова — Python `\w` (шире `\p{L}\p{Nd}_` на `No`/`Nl`): задокументированное расхождение, не заявка на точность |
+| `_common/metadata_refs.py` | Наше: движок поиска и перезаписи ссылок для `meta-remove.py`, `meta-copy.py`, `meta-rename.py` — таблицы типов и производных префиксов, XML/BSL с границами идентификатора без учёта регистра, слоты форм, `<Properties>` корневой `Configuration.xml`. Перезапись покрывается изолированными фикстурами, без заявления паритета рантайма PowerShell | Не вендорский файл: сверяется с `_common/MetadataReferences.ps1` по таблицам и порядку обхода, а не «пинится» на коммит. Границы слова — Python `\w` (шире `\p{L}\p{Nd}_` на `No`/`Nl`): задокументированное расхождение, не заявка на точность |
 | `_common/foreign_hint.py` | Наше: подсказка «чужой корень → нужный валидатор», общая для десяти портов валидаторов (каноническое тело семьи `foreign_validator_hint`); `meta-validate.py` получает её из апстрима | Не вендорский файл; при расхождении правится по каноническому телу в `*-validate.ps1` |
 | `db-*.py`, `epf-build.py`, `epf-dump.py`, `stub-db-create.py`, `install-files-update.py`, `web_common.py` | `-InfoBasePath` / `INFOBASE_PATH` / `-TempBasePath` принимают bare `File="..."` / `File=...;`, составная строка соединения отвергается, `C:x` и кавычка внутри — отказ, хвостовые разделители срезаются (`_common/platform_args.py::clean_infobase_path`) | Канон `ConvertTo-CleanPath`. Ретраи и диагностика блокировок Windows (`_common/WindowsFs.ps1`, Restart Manager) в Python-порты не переносятся: на Linux ветка неприменима, и прогона на Windows мы не заявляем. Экранирование командной строки — отдельная тема, здесь оно не затрагивается |
 | `overlay-grid.py` (навык `img-grid-analysis`) | Отклоняет `--cols <= 0` и `--rows < 0`, строит минимум одну строку сетки, выводит UTF-8 | Исправление ошибки; кандидат в support |
@@ -207,12 +207,20 @@ scratchpad; в репозиторий он не кладётся (третий �
 каждого стоит `Licence and attribution: NOTICE.md …` и строка «Not upstream code», как у
 `_common/platform_args.py`; атрибуция в `NOTICE.md` — в блоке «Hardened metadata Python entry points».
 
-**Исключения «PowerShell-only» (b02dde9).** Четыре новые команды апстрим помечает как локальные
-PowerShell-инструменты, и пары `.py` у них нет: `db-fetch`, `cfe-update-from-bin`, `meta-copy`,
-`meta-rename`. Плюс `_common/WindowsFs.ps1` — ретраи и диагностика блокировок каталогов через Restart
-Manager: в Python-портах на Linux не применимо, прогона на Windows не заявляем. Исключение перечислено поимённо в `tools/tests/python-ports-regression.py`
-(`NEW_PS_ONLY_COMMANDS`, `WINDOWS_ONLY_COMMON`): появившийся `.py` обязан попасть в `PORTED_COMMANDS`,
-молчаливое расширение набора запрещено. В `docs/runtime-selection.md` — та же формулировка для читателя.
+**Локальные Python-пары команд b02dde9.** `db-fetch.py`, `cfe-update-from-bin.py`, `meta-copy.py`,
+`meta-rename.py` — наши порты команд, которые апстрим поставляет на PowerShell; все четыре входят в
+`PORTED_COMMANDS` (`tools/tests/python-ports-regression.py`). Репозиторный инвентарь по-прежнему
+считает tracked-файлы: намеренные новые пары проходят review/staging перед полным прогоном,
+произвольные untracked WIP не считаются поставленными. Фикстуры и подменённые процессы —
+`tools/tests/meta-copy-rename-python-regression.py`, `tools/tests/db-fetch-cfe-bin-python-regression.py`;
+это не проверка рантайма PowerShell и не сертификация реальной платформой 1С. Операции с ИБ всё ещё
+требуют подходящих внешних бинарников. `_common/WindowsFs.ps1` остаётся Windows-only исключением
+`WINDOWS_ONLY_COMMON`: Python использует нативные файловые операции и списки argv, не переносит
+диагностику Restart Manager. Нет рабочего обязательного рантайма — операция заблокирована,
+ручная правка метаданных не разрешается. `_common/metadata_operations.py` — наша общая оркестрация
+copy/rename: откат copy — best-effort, rename откатывает неудачные перемещения, но после ошибки
+перезаписи ссылок сообщает выполненные стадии и может оставить частичный результат; это не общая
+транзакция выгрузки и не crash-atomic. Текущий контракт — `docs/runtime-selection.md`.
 
 **Документация портов** (правится вместе с ними): `content/skills/1c-metadata-manage/SKILL.md`,
 `docs/{runtime-selection,CHANGELOG,edit-preview,cf-manage,template-manage,cfe-manage,db-manage}.md`,
@@ -275,9 +283,9 @@ commands have a Python peer» ослаблено до «у документир�
 - `content/skills/1c-metadata-manage/SKILL.md` — строка маршрута «Databases» (таблица рантаймов — в
   `docs/runtime-selection.md`).
 - `content/skills/1c-metadata-manage/NOTICE.md` — заголовок «Hardened metadata Python entry points» (без
-  счёта) и замена фразы «Other tool commands remain PowerShell-only» на формулировку «`.py` есть у
-  каждого, кроме четырёх команд, которые сам апстрим поставляет только на PowerShell» (`db-fetch`,
-  `cfe-update-from-bin`, `meta-copy`, `meta-rename`, плюс Windows-only `WindowsFs.ps1`).
+  счёта) и замена фразы «Other tool commands remain PowerShell-only» на текущий реестр Python-пар,
+  включая локальные `db-fetch`, `cfe-update-from-bin`, `meta-copy`, `meta-rename`; Windows-only
+  `WindowsFs.ps1` остаётся отдельным неперенесённым помощником.
   Атрибуция и по-скриптовые пины апстрима (`29a3a9e`, `8c30363`, `44e9bbd`, `8656a98`, `168f10a`)
   сохранены как есть: это канонические next-merge-base для `cc-1c-skills`, а не ревизии набора правил.
 - `content/skills/1c-metadata-manage/docs/edit-preview.md` — заголовок, `MetadataAddress.py`, пункт о

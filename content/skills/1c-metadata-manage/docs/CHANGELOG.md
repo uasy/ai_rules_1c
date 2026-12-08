@@ -2,6 +2,22 @@
 
 The PowerShell tools under `tools/` are vendored from [Nikolay-Shirokov/cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills) (MIT). This file holds the per-document sync notes that used to close each `docs/*.md` (what each upstream sync changed, what was cross-checked and what stays deliberately local). It is maintainer history — nothing loads it during a task; the operational description of every tool lives in the domain doc named by each heading.
 
+## Local delta 2026-12-08 — four local Python command peers
+
+Added `meta-copy.py`, `meta-rename.py`, `db-fetch.py` and `cfe-update-from-bin.py` alongside the
+upstream b02dde9 PowerShell commands. The shared `metadata_refs.py` now also supports reference
+rewriting for the metadata workflows. Current runtime/coverage tiers are in
+[runtime-selection.md](runtime-selection.md); the prior entry below records the earlier PS-only state,
+not the current inventory.
+
+Focused evidence suites: `tools/tests/meta-copy-rename-python-regression.py` and
+`tools/tests/db-fetch-cfe-bin-python-regression.py` (isolated fixtures / mocked subprocesses).
+The broad `python-ports-regression.py` inventory now advertises the four peers and removes their
+PS-only exceptions, retaining the tracked-file repository gate. This entry records no result counts:
+fixture checks do not certify a PowerShell runtime or live 1C platform. `WindowsFs.ps1` remains a
+Windows-specific helper, and a missing/unusable required runtime still blocks the operation rather
+than permitting hand-edited metadata.
+
 ## Local delta 2026-12-07 — upstream `b02dde9` (Python peers)
 
 The vendored upstream moved from `7e66636` to `b02dde9` (89 paths, 49 scripts). The registry of what

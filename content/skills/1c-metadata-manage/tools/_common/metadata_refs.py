@@ -9,10 +9,9 @@ same scan order — derived XML/BSL types, manager and singular names, `<Tag>` f
 slots, attribute references and the root `Configuration.xml` <Properties>. It backs
 `meta-remove.py`.
 
-Scope, stated narrowly: only the *find* portion is ported. The rewrite half of the
-upstream helper (`Update-1CBslReferences`, `Update-1CXmlTextReferences`,
-`Set-1CMetaSynonym`, …) and its consumers `meta-copy` / `meta-rename` are not ported
-and stay PowerShell-only.
+The matching and rewrite portions back meta-remove, meta-copy and meta-rename.
+Rewriters use minidom documents to retain Text versus CDATA nodes, comments and
+qualified attribute names; matching retains the existing scanner API.
 
 Matching is case-insensitive with identifier boundaries, as in the canon: `Catalog.Товары`
 does not match `Catalog.ТоварыНаСкладах`, and after a dot a member name may start with a
@@ -663,3 +662,181 @@ def find_metadata_references(config_dir, obj_type, obj_name, eds_source="",
         "matched_bsl_files": matched_bsl,
         "config_xml_has_prop_refs": config_xml_has_prop_refs,
     }
+
+
+# Rewrite API mirrors the corresponding MetadataReferences.ps1 functions.
+def spec_replace(text, specs, new_name):
+    total = 0
+    for spec in specs:
+        regex = spec.get("replace_regex")
+        if regex:
+            text, count = regex.subn(lambda m: m["pre"] + new_name + m["post"], text)
+            total += count
+    return text, total
+
+
+def update_bsl_references(text, specs, new_name):
+    """Rewrite code and string literals, never // comments outside strings."""
+    result, total, in_string = [], 0, False
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        eol = line[len(body):]
+        start = 0
+        if in_string:
+            trimmed = body.lstrip(" \t")
+            if trimmed.startswith("//"):
+                result.append(line)
+                continue
+            if trimmed.startswith("|"):
+                start = body.index("|") + 1
+            else:
+                in_string = False
+        i, comment = start, len(body)
+        while i < len(body):
+            if body[i] == '"':
+                if in_string and i + 1 < len(body) and body[i + 1] == '"':
+                    i += 2
+                    continue
+                in_string = not in_string
+            elif not in_string and body[i:i + 2] == "//":
+                comment = i
+                break
+            i += 1
+        updated, count = spec_replace(body[:comment], specs, new_name)
+        total += count
+        result.append(updated + body[comment:] + eol)
+    return "".join(result), total
+
+
+def local_name(node):
+    return node.localName or node.nodeName
+
+
+def element_children(node):
+    return [ch for ch in node.childNodes if ch.nodeType == ch.ELEMENT_NODE]
+
+
+def descendant_elements(node):
+    for child in element_children(node):
+        yield child
+        yield from descendant_elements(child)
+
+
+def _descriptive(node):
+    names = {name.lower() for name in DESCRIPTIVE_XML_TAGS}
+    while node and node.nodeType == node.ELEMENT_NODE:
+        if local_name(node).lower() in names:
+            return True
+        node = node.parentNode
+    return False
+
+
+def update_xml_references(doc, specs, old_name, new_name, obj_type="",
+                          skip_descriptive=True, update_generated_types=False):
+    """Rewrite Text/CDATA and qualified references in nonstructural attributes."""
+    standard = [s for s in specs if not s["is_common_module_call"] and not s["label"].startswith("<")]
+    calls = [s for s in specs if s["is_common_module_call"]]
+    generated = re.compile(r"^(?P<pre>[^.]+\.)(?P<name>" + re.escape(old_name) + r")(?P<post>(?:\..+)?)$", re.I)
+    handler = re.compile(r"^" + re.escape(old_name) + r"\.(?=[^\W\d])", re.I)
+    skip_attrs = {"uuid", "id", "version", "category", "formatted", "format"}
+    total = 0
+    for el in descendant_elements(doc):
+        tag = local_name(el)
+        if update_generated_types and tag == "GeneratedType":
+            value = el.getAttribute("name")
+            updated, count = generated.subn(lambda m: m["pre"] + new_name + m["post"], value)
+            if updated != value:
+                el.setAttribute("name", updated)
+                total += count
+        for text in el.childNodes:
+            if text.nodeType not in (text.TEXT_NODE, text.CDATA_SECTION_NODE):
+                continue
+            if tag == "Name" or (skip_descriptive and _descriptive(el)):
+                continue
+            value = text.data
+            updated = value
+            count = 0
+            if obj_type == "CommonModule" and tag.lower() in ("handler", "methodname"):
+                trimmed = value.strip()
+                if handler.match(trimmed):
+                    updated = value[:len(value) - len(value.lstrip())] + new_name + trimmed[len(old_name):] + value[len(value.rstrip()):]
+                    count += 1
+            updated, n = spec_replace(updated, standard, new_name)
+            count += n
+            if tag.lower() not in ("handler", "methodname"):
+                updated, n = spec_replace(updated, calls, new_name)
+                count += n
+            if updated != value:
+                text.data = updated
+                total += count
+        for attr in list(el.attributes.values()):
+            if (attr.namespaceURI in ("http://www.w3.org/2000/xmlns/", XSI_NS)
+                    or attr.name == "xmlns" or local_name(attr).lower() in skip_attrs
+                    or (tag == "GeneratedType" and local_name(attr) == "name")
+                    or (skip_descriptive and _descriptive(el))):
+                continue
+            updated, count = spec_replace(attr.value, standard, new_name)
+            if updated != attr.value:
+                attr.value = updated
+                total += count
+    return total
+
+
+def update_configuration_properties(doc, specs, old_ref, new_ref, old_name, new_name):
+    configs = [e for e in descendant_elements(doc) if local_name(e) == "Configuration"]
+    props = next((e for c in configs[:1] for e in element_children(c) if local_name(e) == "Properties"), None)
+    if props is None:
+        return 0
+    standard = [s for s in specs if not s["is_common_module_call"] and not s["label"].startswith("<")]
+    non_refs = {s.lower() for s in NON_REF_CONFIG_PROPS}
+    total = 0
+    def replace(value):
+        val = value.strip()
+        if val.lower() == old_ref.lower() or val.lower().startswith(old_ref.lower() + "."):
+            return new_ref + val[len(old_ref):]
+        return spec_replace(val, standard, new_name)[0]
+    for prop in element_children(props):
+        if local_name(prop).lower() in non_refs:
+            continue
+        for el in [prop, *descendant_elements(prop)]:
+            if not element_children(el):
+                for node in el.childNodes:
+                    if node.nodeType in (node.TEXT_NODE, node.CDATA_SECTION_NODE):
+                        updated = replace(node.data)
+                        if updated != node.data.strip():
+                            node.data = updated
+                            total += 1
+            for attr in el.attributes.values():
+                if attr.namespaceURI in ("http://www.w3.org/2000/xmlns/", XSI_NS) or local_name(attr).lower() in {"uuid", "id", "version", "category", "formatted", "format"}:
+                    continue
+                updated = replace(attr.value)
+                if updated != attr.value.strip():
+                    attr.value = updated
+                    total += 1
+    return total
+
+
+def set_meta_synonym(doc, props, text, lang="ru"):
+    syn = next((e for e in element_children(props) if local_name(e) == "Synonym"), None)
+    if syn is None:
+        syn = doc.createElementNS(MD_NS, "Synonym")
+        name = next((e for e in element_children(props) if local_name(e) == "Name"), None)
+        props.insertBefore(syn, name.nextSibling if name else props.firstChild)
+    items = [e for e in element_children(syn) if local_name(e) == "item"]
+    item = next((e for e in items if any(local_name(c) == "lang" and c.firstChild and c.firstChild.nodeValue.strip().lower() == lang.lower() for c in element_children(e))), items[0] if items else None)
+    if item is None:
+        item = doc.createElementNS("http://v8.1c.ru/8.1/data/core", "v8:item")
+        # A newly introduced prefix must be declared even on minimal exports.
+        item.setAttribute("xmlns:v8", "http://v8.1c.ru/8.1/data/core")
+        syn.appendChild(item)
+        code = doc.createElementNS("http://v8.1c.ru/8.1/data/core", "v8:lang")
+        code.appendChild(doc.createTextNode(lang))
+        item.appendChild(code)
+    content = next((e for e in element_children(item) if local_name(e) == "content"), None)
+    if content is None:
+        content = doc.createElementNS("http://v8.1c.ru/8.1/data/core", "v8:content")
+        content.setAttribute("xmlns:v8", "http://v8.1c.ru/8.1/data/core")
+        item.appendChild(content)
+    for child in list(content.childNodes):
+        content.removeChild(child)
+    content.appendChild(doc.createTextNode(text))

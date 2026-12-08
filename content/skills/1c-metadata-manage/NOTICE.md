@@ -98,9 +98,9 @@ carries its downstream deltas in its own file header:
 - `tools/_common/dev_env.py` — not upstream code: the Python peer of the local
   `DevEnv.ps1`, so both runtimes read project parameters from `.dev.env`.
 - `tools/_common/metadata_refs.py` — not upstream code: the Python reference-scanning
-  engine behind `meta-remove.py`, written from the canonical tables and scan order of the
-  upstream `tools/_common/MetadataReferences.ps1` (b02dde9). Only the find half is ported;
-  the rewrite half and its consumers `meta-copy` / `meta-rename` stay PowerShell-only.
+  engine behind `meta-remove.py`, `meta-copy.py` and `meta-rename.py`, written from the canonical
+  tables and scan/rewrite rules of `tools/_common/MetadataReferences.ps1` (b02dde9).
+  Its local fixture evidence does not establish PowerShell-runtime or live-platform parity.
 - `tools/_common/foreign_hint.py` — not upstream code: the shared foreign-root hint of the
   Python validators, the same canonical body the upstream duplicates in every
   `*-validate.ps1`.
@@ -190,13 +190,27 @@ publication layout rather than copied from upstream Python:
   in `tools/tests/web-python-regression.py` (and, for the PowerShell scripts,
   `tools/tests/web-ops-regression.ps1`) in the ruleset source.
 
-Four commands that the upstream tree itself ships as local PowerShell tools have no `.py` peer here —
-`db-fetch`, `cfe-update-from-bin`, `meta-copy`, `meta-rename` — and the Windows-only helper
-`tools/_common/WindowsFs.ps1` has none either: it carries directory-lock retries and Restart Manager
-diagnostics, which do not apply to the Python ports on Linux (no Windows run is claimed).
-`tools/_common/metadata_refs.py` is our Python implementation of the upstream helper's scanning half and
-backs `meta-remove.py`; the rewrite half and `meta-copy` / `meta-rename` are not ported. This exception is declared by name
-in `tools/tests/python-ports-regression.py`; anything else under `tools/` keeps its peer.
+**Local Python ports of upstream b02dde9 PowerShell commands:**
+
+- `tools/1c-meta-copy/scripts/meta-copy.py` and `tools/1c-meta-rename/scripts/meta-rename.py` —
+  local Python implementations of the canonical copy/rename workflows. The shared
+  `tools/_common/metadata_operations.py` is local Python orchestration, not a copied upstream
+  Python file; `tools/_common/metadata_refs.py` provides reference matching and rewriting.
+  Copy recovery is best-effort; rename rolls back failed moves but reports completed stages
+  after reference-write errors, rather than promising a whole-dump transaction. Focused evidence:
+  `tools/tests/meta-copy-rename-python-regression.py`.
+- `tools/1c-db-ops/scripts/db-fetch.py` and
+  `tools/1c-cfe-manage/scripts/cfe-update-from-bin.py` — local Python implementations of the
+  canonical staged dump / binary-extension workflows. Focused evidence:
+  `tools/tests/db-fetch-cfe-bin-python-regression.py`, with mocked child processes.
+
+These are fixture-tested contracts, not PowerShell-runtime comparisons or certification against a
+live 1C platform. External 1C binaries remain prerequisites for real database operations.
+`tools/_common/WindowsFs.ps1` still has no Python twin: Windows directory-lock retries, Restart Manager
+diagnostics and CRT formatting are not made portable by these ports; Python uses native filesystem
+operations and argv lists. The four command peers are listed in `PORTED_COMMANDS` in
+`tools/tests/python-ports-regression.py`; its repository inventory still uses tracked files so unrelated
+untracked work in progress is not counted as shipped.
 
 Python peers of the commands added by the `4a8f523` upstream sync are vendored and maintained in this
 repository as well. Five are parity-tested ports — `tools/tests/python-ports-regression.py` compares both

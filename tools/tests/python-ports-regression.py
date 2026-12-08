@@ -4709,6 +4709,10 @@ PORTED_COMMANDS = OrderedDict((
     ("remove-form", "1c-form-scaffold"),
     ("meta-edit", "1c-meta-edit"),
     ("meta-validate", "1c-meta-validate"),
+    ("meta-copy", "1c-meta-copy"),
+    ("meta-rename", "1c-meta-rename"),
+    ("db-fetch", "1c-db-ops"),
+    ("cfe-update-from-bin", "1c-cfe-manage"),
     # Implemented peers of the 4a8f523 commands (WIP: cfe-transfer and mxl-render are
     # deliberately absent until they are finished).
     ("hygiene-check", "1c-cf-manage"),
@@ -4738,11 +4742,11 @@ NEW_IMPLEMENTED_PORTS = ("hygiene-check", "db-cfe-admin", "role-edit", "v8-xsd-f
                          "meta-decompile")
 NEW_WIP_PORTS = ("cfe-transfer", "mxl-render")
 
-# Upstream b02dde9 marks these four as local *PowerShell* tools (no Python peer is
-# promised for them): db-fetch, cfe-update-from-bin, meta-copy, meta-rename. The
-# exception is exact — each name is listed here and must stay PS-only; the moment a
-# .py appears it has to be advertised in PORTED_COMMANDS instead of being tolerated.
-NEW_PS_ONLY_COMMANDS = ("db-fetch", "cfe-update-from-bin", "meta-copy", "meta-rename")
+# Local Python peers of commands shipped only in PowerShell by upstream b02dde9.
+# Focused fixtures cover these contracts, not PowerShell-runtime or live-1C parity.
+# Keep inventory based on tracked files: review and stage these intended additions
+# before the full suite, rather than counting arbitrary untracked WIP as shipped.
+LOCAL_B02DDE9_PORTS = ("db-fetch", "cfe-update-from-bin", "meta-copy", "meta-rename")
 
 # Windows-only helpers under _common. Their Python peers are not shipped because the
 # behaviour they carry (Restart Manager lock diagnostics, CRT-safe command-line
@@ -4852,8 +4856,8 @@ def _(work):
     not mistaken for a finished peer; an installed tree simply walks the files.
 
     Invariant: a PS script without a .py peer is allowed only when it is one of
-    the seven commands added by 4a8f523 (the WIP set is computed from what is
-    still missing, not hardcoded). The four finished commands must be in
+    the declared WIP commands added by 4a8f523 (the missing set is computed
+    from tracked files). The finished commands must be in
     PORTED_COMMANDS and must have a runnable .py; a command that acquires a peer
     automatically leaves the WIP set, and a brand-new unrelated PS-only tool
     fails this case.
@@ -4877,7 +4881,7 @@ def _(work):
           f"{len(ps & py)} pairs, PS-only: {', '.join(sorted(wip)) or 'none'}")
     # Rebuild the allowed set from the seven command names, not from fixed paths.
     allowed = set()
-    for stem in NEW_IMPLEMENTED_PORTS + NEW_WIP_PORTS + NEW_PS_ONLY_COMMANDS:
+    for stem in NEW_IMPLEMENTED_PORTS + NEW_WIP_PORTS:
         hits = [path for path in ps if os.path.basename(path) == stem]
         allowed.update(hits)
     unexpected = missing - allowed
@@ -4894,15 +4898,13 @@ def _(work):
     for stem in wip:
         assert_true(stem not in PORTED_COMMANDS,
                     f"WIP command {stem} is advertised in PORTED_COMMANDS")
-        assert_true(stem in NEW_WIP_PORTS or stem in NEW_PS_ONLY_COMMANDS,
+        assert_true(stem in NEW_WIP_PORTS,
                     f"new PS-only command {stem} is not a declared exception")
-    # The declared upstream PS-only commands stay honest: advertised nowhere as a peer,
-    # and still without a .py peer (a port would have to move to PORTED_COMMANDS).
-    for stem in NEW_PS_ONLY_COMMANDS:
-        assert_true(stem not in PORTED_COMMANDS,
-                    f"PS-only command {stem} is advertised in PORTED_COMMANDS")
-        assert_true(stem in wip,
-                    f"PS-only command {stem} now has a Python peer — add it to PORTED_COMMANDS")
+    for stem in LOCAL_B02DDE9_PORTS:
+        assert_true(stem in PORTED_COMMANDS,
+                    f"local b02dde9 port {stem} is missing from PORTED_COMMANDS")
+        assert_true(stem not in wip,
+                    f"{stem} has no tracked Python peer; review and stage its intended addition")
 
     common = os.path.join(tools_dir, "_common")
     common_pairs = {"DevEnv.ps1": "dev_env.py", "MetadataReferences.ps1": "metadata_refs.py"}
@@ -4928,12 +4930,12 @@ def _(work):
                            "docs", "runtime-selection.md")
     with open(runtime, "rb") as handle:
         text = handle.read().decode("utf-8-sig")
-    for stem in NEW_IMPLEMENTED_PORTS:
+    for stem in NEW_IMPLEMENTED_PORTS + LOCAL_B02DDE9_PORTS:
         assert_true(f"{stem}.py" in text,
                     f"runtime-selection.md does not name the implemented peer {stem}.py")
     stale = [line for line in text.splitlines()
              if "still PowerShell-only" in line
-             and any(name in line for name in NEW_IMPLEMENTED_PORTS)]
+             and any(name in line for name in NEW_IMPLEMENTED_PORTS + LOCAL_B02DDE9_PORTS)]
     assert_equal([], stale,
                  "runtime-selection.md still declares an implemented port PowerShell-only")
 
@@ -4945,7 +4947,7 @@ def _(work):
     notice_path = os.path.join(REPO_ROOT, "content", "skills", "1c-metadata-manage", "NOTICE.md")
     with open(notice_path, "rb") as handle:
         notice = handle.read().decode("utf-8-sig")
-    for stem, entry in ((name, PORTED_COMMANDS[name]) for name in NEW_IMPLEMENTED_PORTS):
+    for stem, entry in ((name, PORTED_COMMANDS[name]) for name in NEW_IMPLEMENTED_PORTS + LOCAL_B02DDE9_PORTS):
         path = os.path.join(TOOLS_DIR, entry, "scripts", stem + ".py")
         with open(path, "rb") as handle:
             header = "".join(handle.read().decode("utf-8-sig").splitlines(True)[:10])
