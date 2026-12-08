@@ -59,6 +59,10 @@ Expected: [outcome; for posting — register movements; for integrations — bot
 Actual: [observed] | Status: ✅ PASS / ❌ FAIL
 ```
 
+Acceptance of a full-cycle behaviour change follows `content/skills/1c-change-accept/SKILL.md`:
+statuses and evidence come from a real run on the delivered revision, and acceptance neither
+replaces review nor starts a reviewer.
+
 ## Test Report Format
 
 ```markdown

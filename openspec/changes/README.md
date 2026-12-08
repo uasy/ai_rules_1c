@@ -10,6 +10,8 @@ changes/<change-name>/
 ├── proposal.md   # why this change exists, scope, approach
 ├── design.md     # technical decisions and architecture (optional)
 ├── tasks.md      # implementation checklist with checkboxes
+├── test-plan.md  # acceptance scenarios and run evidence (full-cycle behaviour changes)
+├── verify.md     # verification record: decision, runs, test-plan compliance (optional)
 └── specs/        # delta specs, mirroring the layout of ../specs/
     └── <domain>/
         └── spec.md
@@ -55,6 +57,8 @@ The change folder is then moved to `archive/<YYYY-MM-DD>-<change-name>/`.
 | `specs/` | Delta specs (ADDED / MODIFIED / REMOVED requirements). |
 | `design.md` | The "how" — technical approach and architecture decisions. Optional but recommended for non-trivial changes. |
 | `tasks.md` | Implementation, testing, review and DoD reconciliation tasks with `- [ ]` checkboxes and evidence. |
+| `test-plan.md` | The acceptance plan of a full-cycle behaviour change: scenario IDs, requirement links, expected results, data/users, prepare and cleanup — format in [`1c-change-accept/docs/test-plan.md`](../../content/skills/1c-change-accept/docs/test-plan.md). Written before implementation. |
+| `verify.md` | The verification record written from a full run (`openspec-agents/docs/lifecycle.md`); its rows are the acceptance evidence, so no second ledger is written. |
 
 ## Definition of Done for full-cycle changes
 
@@ -64,12 +68,13 @@ and final review. Each delta requirement carries its verification method and
 expected outcome inside the requirement block (see the
 [spec template](../specs/README.md)). Specify required test data/environment.
 
-Planning tests and acceptance/regression scenarios is supported. The model may
-choose `content/skills/1c-business-tests/SKILL.md` or
-`content/skills/1c-ui-regression/SKILL.md` when reusable executable tests add
-value. Suites are optional, use a verified project framework/runner and retain
-the applicable authorization and `UI_TESTING` policy. The agent still confirms
-outcomes within the cycle through supported infobase or UI checks.
+For a full-cycle behaviour change the scenario plan above is required, and acceptance runs before delivery and archive (`content/skills/1c-change-accept/SKILL.md`); a project that does not use OpenSpec keeps the same plan in its own approved plan instead of creating a change folder. Acceptance/regression scenarios are optional for a non-behaviour change and required for a runtime-behaviour one, where the plan above is written before implementation. The default route is the project's own: a saved TestClient scenario
+(`content/skills/1c-ui-testing/SKILL.md`), with server steps through
+`content/skills/1c-test-debug/SKILL.md`, or the suite the project already runs. Persistent reusable
+suites (`content/skills/1c-business-tests/SKILL.md`, `content/skills/1c-ui-regression/SKILL.md`) are
+an alternative for an explicit project reason and remain optional: a verified project runner,
+the applicable authorization and the `UI_TESTING` policy apply. The agent still confirms outcomes
+within the cycle through supported infobase or UI checks.
 
 Map every criterion to a verification task, for example:
 
@@ -81,7 +86,7 @@ Map every criterion to a verification task, for example:
 - [ ] 2.4 Reconcile all DoD criteria with current evidence before declaring apply complete.
 
 ## Verification evidence
-- DoD-1: <passed / failed / blocked-unverified / waived by user>; <artifact state>; <check, expected vs actual outcome, report/log>.
+- DoD-1: <passed / failed / blocked / unverified / waived by user>; <artifact state>; <check, expected vs actual outcome, report/log>.
 ```
 
 Testing and review are required unless explicitly waived by the user. Record

@@ -67,6 +67,15 @@ code navigation actually answer.
   publication that writes data while the run is in progress can kill the worker that
   serves it — `1c-test-debug/docs/troubleshooting.md`; the server itself is `1c-ibsrv-ops`. Data a scenario needs is prepared from the
   manager's own `&НаСервере` code, or through the debug services before the run.
+- **The scenario owns its fixture.** It reuses an isolated, owned fixture and the project's existing
+  roles; what it creates itself (invented data, a temporary state through its own `&НаСервере` code
+  or the manager's setup) is removed by it, and what it merely used is restored — an existing role,
+  user or fixture is never deleted because a run touched it. The run proves the fixture existed and
+  that this cleanup ran. Settings it changes are restored, sessions and test clients it starts are
+  stopped. Never search the infobase for a «suitable» existing object and
+  never write into real data; environment-specific values (created-object codes, addresses) live in
+  `tmp/test-data/`. A scenario that cannot prepare or read back its fixture is planned as blocked
+  rather than "checked" through a weaker observation.
 - **Leftover sessions block a run.** A client that was killed leaves its session alive: it holds a
   license, and with a file infobase it holds the base itself — the test client then never connects,
   1C processes live with no window and no protocol. List and terminate them before blaming the

@@ -57,6 +57,9 @@ new task file to deliver defects — the agent keeps its context.
 
 - Watch for: `PREFLIGHT` before the first edit, runs in the foreground with a time limit, denials,
   repeated runs without a change in between.
+- The tester's `verify.md` is the acceptance evidence for a full-cycle behaviour change, not a
+  decision: accept through `content/skills/1c-change-accept/SKILL.md` (statuses, no second ledger)
+  before delivery and archive.
 - An agent's report is a claim. Re-run the decisive check yourself: build and run the test, load and
   `/CheckModules`, look for leftovers of test data. Only then reconcile the DoD and tick `tasks.md`:
   the implementer's per-task evidence and the tester's test-plan statuses are material for that

@@ -78,6 +78,21 @@ a transaction that is always rolled back:
 Never "set it and put it back": a failure in the middle leaves the infobase changed. Fingerprints
 before and after (`ВерсияДанных` of the touched objects, record counts) prove nothing was left.
 
+The same ownership rule holds for a check that runs outside a transaction, but it is **not** Gate 3a:
+Gate 3a itself stays read-only. A writable check needs an explicit authorization and may mutate only
+its own synthetic fixture — an isolated, owned one that the project already has, reused rather than
+recreated; it never creates configuration role metadata or a new user just to run a check. It removes
+what the run created, restores what it reused (it never deletes an existing role or fixture), and
+proves both. Without such a fixture the check is reported as `BLOCKED-UNVERIFIED`, not replaced by a
+weaker observation.
+
+**Full rights are not user proof.** `Dbg_Executor` runs as a user with full rights, so a passing
+server-side check says nothing about what an ordinary user sees or is allowed to do — a right, a
+role or a restriction needs a run as that user, and a user-visible behaviour needs UI confirmation
+(Gate 3a is not UI evidence). Never drive UI and debug calls against the same infobase at the same
+time: the mutation in the middle of a UI run is the failure mode described in
+[`1c-ui-testing`](../1c-ui-testing/SKILL.md) «Preconditions».
+
 Pitfalls of code sent to `Dbg_Executor`:
 
 - Global-context manager names (`Отчеты`, `Справочники`, …) cannot be assigned; `Новый` is a keyword.

@@ -135,6 +135,15 @@ scratchpad; в репозиторий он не кладётся (третий �
   `--die-with-parent`): сервер не переживает вызов, который его запустил, а управляемый job
   держит namespace живым, пока живёт его процесс; вне sandbox действует обычное поведение
   `setsid`/`--daemon`. Формулировка намеренно условная — это свойство песочницы, а не Unix.
+- `content/skills/1c-change-accept/` — приёмка изменения поведения: сценарный план при требованиях
+  (`docs/test-plan.md` — единый формат и для OpenSpec-изменений, и для обычных), прогон на
+  поставляемой ревизии, статусы `PASS`/`FAIL`/`BLOCKED-UNVERIFIED`/`WAIVED`, переиспользование
+  `verify.md` вместо второго журнала. **Почему своё:** маршрут по умолчанию — собственный сценарий
+  TestClient (`1c-ui-testing`) и серверные проверки (`1c-test-debug`), а QA MCP/браузер — только по
+  явной причине проекта; приёмка не заменяет ревью и не запускает ревьюера. **Что при синхронизации:**
+  абзацы в `content/rules/{sdd-propose,sdd-apply,sdd-integrations,verification-delivery,ui-testing-tools,dev-standards-env}.md`,
+  `openspec/changes/README.md`, `openspec-agents` и `content/agents/{tester,openspec-tester,openspec-implementer}.md`
+  держатся ссылкой на навык, а не копией формата; закреплено `tools/tests/sdlc-acceptance-regression.py`.
 - `content/skills/openspec-agents/` — работа над изменением OpenSpec с агентами и неинтерактивный запуск
   агента; `content/skills/audit-review/` — проверка содержимого перед коммитом.
 - `content/agents/extension-analyst.md`, `content/agents/openspec-tester.md`,

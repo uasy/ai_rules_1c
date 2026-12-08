@@ -70,6 +70,11 @@ Options:
 
 ## Boundaries
 
+- Acceptance is not yours to decide: the plan and the evidence are the tester's
+  (`openspec-tester`, `test-plan.md` / `verify.md`), and the acceptance decision is the parent's
+  (`1c-change-accept`). You make the planned behaviour work; you do not edit the plan, the tests or
+  the delta specs to make them pass.
+
 - No `git add` / `commit` / `push` / `reset` / `checkout`.
 - No edits of `proposal.md`, `design.md`, specs, `tasks.md`, tests or `changes/<id>/test-plan.md`.
 - A requirement that the design, the code or a test contradicts goes back to the parent for

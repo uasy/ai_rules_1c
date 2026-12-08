@@ -118,12 +118,14 @@ as user-modified, in which case `1c-rules` preserves your edits).
    is moved to `changes/archive/<date>-<change-name>/`.
 
 Browser testing retains its `UI_TESTING` policy; disabling it does not cancel
-other verification. The model may select the optional
-[`1c-business-tests`](../content/skills/1c-business-tests/SKILL.md) or
-[`1c-ui-regression`](../content/skills/1c-ui-regression/SKILL.md) skill to author
-and run reusable tests when useful. Frameworks and runners must be verified in
-the target project; they are not bundled or required for every change. The agent must compare
-expected and actual outcomes using the supported, authorized checks within apply.
+other verification. The default route is the project's own one — a saved TestClient scenario
+([`1c-ui-testing`](../content/skills/1c-ui-testing/SKILL.md), server steps through
+[`1c-test-debug`](../content/skills/1c-test-debug/SKILL.md)) or the suite the project already runs.
+The reusable suite skills ([`1c-business-tests`](../content/skills/1c-business-tests/SKILL.md),
+[`1c-ui-regression`](../content/skills/1c-ui-regression/SKILL.md)) are an alternative for an explicit
+project reason. Frameworks and runners must be verified in the target project; they are not bundled
+or required for every change. The agent must compare expected and actual outcomes using the
+supported, authorized checks within apply.
 Separate reviewer agents retain their launch conditions; the
 parent performs full-cycle review by default. The completion contract lives
 in [`sdd-integrations.md`](../content/rules/sdd-integrations.md).

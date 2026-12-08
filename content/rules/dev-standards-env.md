@@ -108,7 +108,7 @@ Answer a refusal with a change **in an extension** (`cfe-borrow` / `cfe-patch-me
 
 #### `UI_TESTING` — UI-testing mode
 
-UI checks confirm behaviour in the 1C interface: through QA MCP (`1c-qa`) in the thin client when it is connected, or through the web client as the more token-expensive fallback. `UI_TESTING` decides **whether** and **how much** is checked. It is **Defaulted** — empty resolves to `essential`, an invalid value to `manual`; the agent **must not** ask for the value.
+UI checks confirm behaviour in the 1C interface: through the project's own saved TestClient scenario (`content/skills/1c-ui-testing/SKILL.md`) by default, through QA MCP (`1c-qa`) when the project names that route, or through the web client when the project publishes one. `UI_TESTING` decides **whether** and **how much** is checked. It is **Defaulted** — empty resolves to `essential`, an invalid value to `manual`; the agent **must not** ask for the value.
 
 Explicit editor: `/uitests essential|on|manual|off|status` (`content/commands/uitests.md`); `on` / `auto` writes `auto`. Resolve a session-only override before the project value. All QA profiles and orchestration modes preserve UI policy. Changing policy alone does not run tests or authorize deployment; dev/test target and tool-policy gates still apply.
 
@@ -121,7 +121,7 @@ Explicit editor: `/uitests essential|on|manual|off|status` (`content/commands/ui
 
 Resolve `off` first: it blocks UI regardless of routes and starts no setup questionnaire. Loading the change for a check follows `INFOBASE_ROLE` and `/update1cbase` / `/deploy-and-test`. The route supplies **where**: QA MCP — the test client of `INFOBASE_PATH`; web — `INFOBASE_PUBLISH_URL`. An automatic run with no available route is skipped and affected criteria stay unverified with that reason; for an explicitly requested run, ask for the missing prerequisite and continue independent work.
 
-**Route and tool** — `ui-testing-tools.md`: QA MCP → web client → `agent-desktop` for windows outside the client. `MCP_QA_CLIENT_VISIBLE` (`/uitests visible|hidden`) sets the test-client window, never `UI_TESTING` — `qa-testclient.md → Visible or hidden window`.
+**Route and tool** — `ui-testing-tools.md`: the project's TestClient scenario (default) → QA MCP or web client by project reason → `agent-desktop` for windows outside the client. `MCP_QA_CLIENT_VISIBLE` (`/uitests visible|hidden`) sets the test-client window, never `UI_TESTING` — `qa-testclient.md → Visible or hidden window`.
 
 #### `USE_EDT` — project uses 1C:EDT
 

@@ -55,7 +55,10 @@ settled before tests are written.
 
 ## `test-plan.md` — the red/green ledger
 
-Written by the tester from the delta specs **before** the implementation:
+Written by the tester from the delta specs **before** the implementation. The field list, the
+scenario-plan table and the status mapping are the acceptance contract of
+[`1c-change-accept/docs/test-plan.md`](../../1c-change-accept/docs/test-plan.md); this table is its
+red/green view, not a second format:
 
 | Scenario / statement of the requirement | Test step | Status |
 |---|---|---|
@@ -66,6 +69,9 @@ Written by the tester from the delta specs **before** the implementation:
 - Every scenario and every SHALL statement has a row; a silently missing one counts as uncovered.
 - A section «Прогоны» records the failure-control run and the final run.
 - A test written after the implementation says so: the 🔴 stage did not happen.
+- The plan is also the acceptance plan of the change: `🟢` maps to `PASS`, a failing row to `FAIL`, a
+  `⚪` row to `BLOCKED-UNVERIFIED` with its reason, and a user waiver to `WAIVED`
+  (`1c-change-accept/SKILL.md`). `verify.md` is the evidence record — do not write a parallel one.
 
 ## `verify.md` — after implementation
 

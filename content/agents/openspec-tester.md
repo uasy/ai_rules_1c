@@ -93,8 +93,11 @@ Read first: the requirements, `design.md` and `changes/<id>/review.md` when pres
 
 ## Test plan and verification record
 
-Formats and rules — `docs/lifecycle.md` of `openspec-agents`. The verification record is written
-from your own full run, not from the implementer's report.
+Formats and rules — `docs/lifecycle.md` of `openspec-agents`; the field list and the
+`PASS` / `FAIL` / `BLOCKED-UNVERIFIED` / `WAIVED` mapping are `1c-change-accept/docs/test-plan.md`.
+The verification record is written from your own full run, not from the implementer's report, and it
+is the change's acceptance evidence: nobody writes a second ledger beside it. Do not weaken a
+scenario or its expected result to reach green.
 
 The test plan is not the change's task list: `tasks.md` checkboxes belong to the parent, which
 ticks them after reconciling the DoD. Your 🔴 / 🟢 / ⚪ statuses feed `changes/<id>/verify.md`,

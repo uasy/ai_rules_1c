@@ -46,17 +46,17 @@ Full-cycle: review is required unless the user explicitly prohibits it; otherwis
 
 ### Soft gate D — UI confirmation policy
 
-Behaviour needs expected-vs-actual evidence (Gate 3a or UI), not static checks/review alone. `/uitests` sets `UI_TESTING`: `essential` / empty = the important new or changed user-visible behaviour, automatically once the change is on the dev/test base; `auto` = every applicable scenario automatically; `manual` = explicit request; `off` = disabled. Routes: QA MCP first, the web client (`INFOBASE_PUBLISH_URL`) as fallback. Canon: `dev-standards-env.md`; routes and drivers: `ui-testing-tools.md`. Unconfirmed DoD-linked scenarios stay unverified.
+Behaviour needs expected-vs-actual evidence (Gate 3a or UI), not static checks/review alone. `/uitests` sets `UI_TESTING`: `essential` / empty = the important new or changed user-visible behaviour, automatically once the change is on the dev/test base; `auto` = every applicable scenario automatically; `manual` = explicit request; `off` = disabled. Routes and drivers — `ui-testing-tools.md`; the project's own scenario is the default. Unconfirmed DoD-linked scenarios stay unverified.
 
 ## Full-cycle Definition of Done
 
 A full-cycle change is done when all three hold on the final artifact state:
 
-1. every acceptance criterion of the task has expected-vs-actual evidence — a hard-gate result, a Gate 3a check, UI confirmation where the criterion is user-visible (Soft gate D), or the rerun reproduction case;
+1. every acceptance criterion of the task has expected-vs-actual evidence — the acceptance run (`1c-change-accept`), a hard-gate result, a Gate 3a check, UI confirmation where the criterion is user-visible (Soft gate D), or the rerun reproduction case;
 2. the applicable hard gates of `verification-gates.md` passed;
 3. the final review ran (Soft gate C).
 
-Report each criterion as `passed`, `failed`, `blocked / unverified` or `waived by user`. Only the user waives UI confirmation or review, and waiving one waives nothing else; a depth setting, `UI_TESTING=off`, a disabled reviewer subagent or a missing tool is not a waiver. Anything short of this is reported as partial work with the open criteria named. When the change runs through OpenSpec, the artifacts carry the same contract — `sdd-integrations.md → Full-cycle Definition of Done`.
+Report each criterion as `passed`, `failed`, `blocked / unverified` or `waived by user`. Only the user waives, and waiving one thing waives nothing else (`sdd-propose.md`). Anything short is partial work with the open criteria named.
 
 ## Delivery summary — what the user sees
 
