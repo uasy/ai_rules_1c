@@ -2,6 +2,21 @@
 
 The PowerShell tools under `tools/` are vendored from [Nikolay-Shirokov/cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills) (MIT). This file holds the per-document sync notes that used to close each `docs/*.md` (what each upstream sync changed, what was cross-checked and what stays deliberately local). It is maintainer history — nothing loads it during a task; the operational description of every tool lives in the domain doc named by each heading.
 
+## Local delta 2026-12-09 — upstream `a77d673`
+
+Merged vendor `b02dde9..a77d673`, preserving the registered Python peers and local skills.
+The two conflicting history sections retain both upstream review notes and local Python notes.
+The changed repository tool `repo-ops.ps1` has no Python peer in this distribution; its new
+forced-unlock follow-up and background update remain the upstream PowerShell implementation.
+No metadata command pair changed in this vendor range. New `.efd` unpacking uses the upstream
+Python implementation unchanged. The two local skill descriptions were shortened to fit the
+existing aggregate discovery budget; their workflow and safety bodies remain unchanged.
+
+Fixture checks include `unpack-efd-regression.py`, `ui-builder-environment-regression.py`,
+`sdlc-acceptance-regression.py` and the Python-only ports inventory. PowerShell repository,
+installer and marketplace suites require an unavailable `pwsh` runtime; no live platform or
+PowerShell verification is claimed.
+
 ## Local delta 2026-12-08 — four local Python command peers
 
 Added `meta-copy.py`, `meta-rename.py`, `db-fetch.py` and `cfe-update-from-bin.py` alongside the

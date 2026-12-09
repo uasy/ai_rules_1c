@@ -1,6 +1,6 @@
 ---
 name: openspec-roadmap
-description: "Plan a large OpenSpec initiative as independently verifiable changes: create or revise a roadmap, reconcile dependencies and deferred scope, select the next ready step, or assess initiative completion. Not needed for a single ordinary change; never authorizes automatic execution of all steps."
+description: "Plan multi-change OpenSpec roadmaps."
 ---
 
 # OpenSpec roadmaps

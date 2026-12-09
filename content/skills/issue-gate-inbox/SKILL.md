@@ -1,6 +1,6 @@
 ---
 name: issue-gate-inbox
-description: "Triage incoming project defect reports in GitLab: list new or waiting reports, read the full thread, propose a reply, classify a defect or close a report. Developer/recipient role only. Every GitLab write requires explicit user approval; reporting to another project uses issue-gate-report."
+description: "Triage GitLab defect reports."
 ---
 
 # Incoming reports — triage, reply and defects
