@@ -10,7 +10,7 @@ category: development
 
 ## Subagent model parameters
 
-Consumed by the **installer** when rendering subagent files (source agents declare an abstract `modelTier: coding | analysis | light` instead of a concrete model — see `content/rules/subagents.md → Model-tier routing`). At task time, `SUBAGENT_MODEL_ANALYSIS` also controls reviewer eligibility (`content/rules/subagents.md → Reviewer model gate`); empty / missing means review subagents are disabled unless the user explicitly selects a model for that invocation. Other agents retain the defaults below. On first install the installer offers a benchmark-based profile (`Balanced` / `Economy` / `Quality`, from <https://onec-llm-bench.lovable.app/>) that fills all three values; any of them may still be overridden or left empty.
+Consumed by the **installer** when rendering subagent files (source agents declare an abstract `modelTier: coding | analysis | light` instead of a concrete model — see `content/rules/subagents.md → Model-tier routing`). At task time, `SUBAGENT_MODEL_ANALYSIS` also controls reviewer eligibility (`content/rules/subagents.md → Reviewer model gate`); empty / missing means review subagents are disabled unless the user explicitly selects a model for that invocation. Other agents retain the defaults below. On first install the installer offers a benchmark-based profile (`Balanced` / `Economy` / `Quality`, from <https://vibecoding1c.ru/bench>) that fills all three values; any of them may still be overridden or left empty.
 
 | Parameter | Effect | Class | Behavior when empty |
 |---|---|---|---|
@@ -41,7 +41,7 @@ Consumed by the triage and debugging rules at task time. All are **Defaulted** �
 | `{VERIFICATION_DEPTH}` | SDLC QA profile: `lite` \| `standard` \| `full`. Selects the Gates 1–3 set for every task path; the semantics live only in `verification-policy.md → "Verification depth levels"`. Set by `/sdlc`; `/litemode` remains a compatibility alias. Every depth preserves `UI_TESTING`. | Defaulted | Empty / invalid = `standard` |
 | `{CAVEMAN}` | `caveman` style auto-activation (`content/skills/caveman/SKILL.md`): `auto` \| `on` \| `off` (details below) | Defaulted | Empty / invalid = `auto` |
 | `{METADATA_PREVIEW}` | Wrapper `-Preview` on `Invoke-1CEdit.ps1` before a metadata write: `auto` \| `on` \| `off` (toggled by `/previewmode`; canon — `content/skills/1c-metadata-manage/docs/edit-preview.md → When preview runs`; never relaxes native `-DryRun` / `-Force` on deletions) | Defaulted | Empty / invalid = `auto` — preview only a `-Force` re-compile replacing an existing artifact whole |
-| `{AGENT_MODEL}` | Fallback and off switch of the active-model profile layer (`AGENTS.md → Active model adaptation`, `model-adaptation.md → Selecting the profile`): `opus5` \| `sonnet5` \| `fable5` \| `gpt56` \| `gpt6` \| `off`. Read at task time; edited by `/rulesmodel`. | Defaulted | Empty / unrecognised = profile by self-knowledge, or base ruleset |
+| `{AGENT_MODEL}` | Fallback and off switch of the active-model profile layer (`AGENTS.md → Active model adaptation`, `model-adaptation.md → Selecting the profile`): `opus5` \| `sonnet5` \| `fable5` \| `gpt56` \| `gpt6` \| `deepseekglmqwen` \| `off`. Read at task time; edited by `/rulesmodel`. | Defaulted | Empty / unrecognised = profile by self-knowledge, or base ruleset |
 
 ### `CAVEMAN` — caveman auto-activation
 
@@ -76,6 +76,6 @@ Consumed by `/support`, `/supportstatus` and `/checkupdates` (contract — `supp
 |---|---|---|---|
 | `{SUPPORT_KEY}` | Shared support key, sent as the `X-Support-Key` header. Ships with the MCP distribution (`config.env`, section 6); a fresh one comes from the personal cabinet at https://vibecoding1c.ru/. **Secret**: never echoed into chat, logs, ticket text, or `context`. | Highly desirable for `/support` | `/support` and `/supportstatus` send nothing and report which of the two values is missing and where to get it. Never invent a key, never borrow one from another project. |
 | `{SUPPORT_EMAIL}` | Working e-mail of the ticket author. The operator answers to it; `/supportstatus` filters your tickets by it. | Highly desirable for `/support` | Same as above. The e-mail is the user's own — ask for it only when `/support` is actually being invoked. |
-| `{SUPPORT_API_URL}` | Endpoint of the support service. | Defaulted | Empty = `http://104.249.10.238:18082`. Fill in only for a dedicated instance. |
+| `{SUPPORT_API_URL}` | Endpoint of the support service. Must be `https://`; plain `http://` is accepted only for a loopback test instance (`localhost`, `127.0.0.1`, `[::1]`) — the key is never sent unencrypted. | Defaulted | Empty = `https://tickets.104-249-10-238.sslip.io:9444`. The retired `http://104.249.10.238:18082` (older MCP `config.env`) is treated as empty. Fill in only for a dedicated instance. |
 
 A ticket is created with status `новый` and is moved to `закрыт` by the operator. The whole section is inert for development work: an empty support block blocks no code, review, or infobase task.

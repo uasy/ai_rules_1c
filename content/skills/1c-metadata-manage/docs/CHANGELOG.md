@@ -1354,6 +1354,18 @@ An extension is the **default answer** when a typical object on vendor support n
 
 ## db-manage.md
 
+### Upstream review 2026-12-08 (6083b02) — nothing taken
+
+Reviewed [`8b65398...6083b02`](https://github.com/Nikolay-Shirokov/cc-1c-skills/compare/8b65398b6966...6083b0202bde) (28 commits). No vendored file changed. The merge base of the `db-*`, `epf-*` and `web-publish` PowerShell scripts stays `4fc37e1`.
+
+- **Deferred until a product decision: `secret://` password references** (a493a61, d638c36, d60c58f, 2a81a19, 6083b02; upstream `db-cfe-admin` v1.16, `db-dump-cf` v1.31, `db-load-git` v1.44, `db-update` v1.36, `epf-build` v1.37, `web-publish` v1.21). Upstream copies a resolver of about 510 lines into every launcher. It resolves `secret://env/NAME` and provider commands that the user registers in `%APPDATA%\cc-1c-skills\secrets.json` (or the file named by `CC_1C_SKILLS_SECRETS_CONFIG`). It applies to the infobase password (`-Password`) and to the repository password (a parameter or a `.v8-project.json` record), and a reference in a user name is refused. In this ruleset the credentials live in `.dev.env` (`IB_PASSWORD`, `REPOSITORY_PASSWORD`). `/update1cbase`, MCP servers and DSH pass them to the platform by themselves. If only the vendored scripts resolved references, those other paths would send a reference to the platform as a literal password. Take the resolver only together with a change of the credentials model across the ruleset and DSH. The resolver is self-contained and has one or two call sites per script, so deferring it does not make the later merge harder.
+- **Not applicable: the ANSI `/@`-file encoding fix** (6083b02). It changes `secureCommandLine`, which this distribution does not ship: the launchers pass direct arguments (see `skd-manage.md` → "Upstream sync 2026-11-30").
+- **Not vendored:**
+  - `web-test`: parallel `--session`, the OS-clipboard lock, `WEB_TEST_USER` / `WEB_TEST_PASSWORD` and `secret://`;
+  - `db-repo`: repository work belongs to `1c-repository-manage`;
+  - the Python ports of `db-*`, `epf-*` and `web-publish`;
+  - the `webTest` record in the `db-list` docs, upstream tests and docs.
+
 ### Python batch verdict, `install-files-update` for Linux (`2026-09-28`)
 
 Every Python `db-*` script that runs a `1cv8` batch command (`db-dump-cf`, `db-dump-dt`, `db-dump-xml`, `db-load-cf`, `db-load-dt`, `db-load-git`, `db-load-xml`, `db-update`) reads the `/DumpResult` verdict, and the exports refuse an empty result in both engines, as their `.ps1` peers do: exit code 0 of `1cv8` alone no longer counts as success. Shared helpers — `batch_verdict()` and the output checks in `tools/_common/platform_args.py`. `install-files-update.py` is the Linux peer of `install-files-update.ps1` (`/installfilesupdatescript`): a systemd user timer instead of a Task Scheduler task, Python mirroring instead of `robocopy /MIR` that leaves unchanged files alone, symbolic links refused. Both pinned by `tools/tests/python-ports-regression.py`.
@@ -1441,6 +1453,10 @@ The PowerShell scripts under `tools/1c-db-ops/scripts/` were refreshed from [Nik
 `Invoke-1CEdit.ps1` and `MetadataAddress.ps1` arrived with an upstream sync as PowerShell-only helpers, which left a Linux / macOS install without logical addressing, unified diff and preview — while `AGENTS.md` required the preview unconditionally. Both helpers now ship Python peers (`Invoke-1CEdit.py`, `MetadataAddress.py`, stdlib only — the runtime requirement of the ports does not grow). Same contract, one deliberate difference: the Python wrapper wraps only the tools that carry a `.py` runtime — it introspects their `argparse` declarations through the `ast` module instead of the PowerShell param-block parser (importing a port would execute it, so the AST is the only safe reader) — and refuses a PowerShell-only tool with that explanation. The rollback backends are unchanged: `git checkout` / `git clean` over a verified-clean watched path, the copy snapshot otherwise; the diff is `git diff --no-index` in both runtimes. Pinned by `tools/tests/python-ports-regression.py`.
 
 ## epf-manage.md
+
+### Upstream review 2026-12-08 (6083b02) — nothing taken
+
+`epf-build` and `epf-dump` changed upstream only by the `secret://` password references and the `/@`-file encoding fix; neither is taken, see `db-manage.md` → "Upstream review 2026-12-08". `stub-db-create`, `epf-validate`, `epf-init` and `erf-init` did not change.
 
 ### Python runtimes: common forms in external reports (`2026-10-12`)
 
@@ -2153,6 +2169,10 @@ Local deltas re-applied: `-ObjectName` as an absolute / relative object XML path
 Scripts refreshed from [Nikolay-Shirokov/cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills): `template-add` v1.5 → **v1.10**, `template-remove` → **v1.3**. `template-add` enforces the vendor support gate — it refuses to add a template to a locked object of a typical configuration ([support-manage.md](support-manage.md)). `template-remove` keeps the local hardening (preflight parse, atomic root-XML write, `-DryRun` / `-Force`).
 
 ## web-manage.md
+
+### Upstream review 2026-12-08 (6083b02) — nothing taken
+
+`web-publish` v1.17 → v1.21 upstream is not taken: the `secret://` resolver waits for the decision recorded under `db-manage.md` → "Upstream review 2026-12-08". Upstream's new `ConvertTo-VrdValue` (a quote doubled, then XML-escaped) is not needed: the local `ConvertTo-VrdIbPart` already XML-escapes the `default.vrd` values and refuses a quote, the same as the Python port.
 
 ### Upstream sync 2026-11-01 (2e75b0f)
 
