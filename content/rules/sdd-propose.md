@@ -8,6 +8,16 @@ category: integrations
 
 Router, artifact ownership and the Definition of Done contract — `content/rules/sdd-integrations.md`. Formats: read `openspec/specs/README.md` and `openspec/changes/README.md` before writing or editing an artifact. Apply-phase rules live in `content/rules/sdd-apply.md` and are not needed while proposing.
 
+## Linked roadmap
+
+For a change belonging to a multi-change initiative, read its roadmap before proposing or
+updating artifacts (`openspec-roadmap` skill). Reconcile the step's scope, dependencies and
+independent verification route; link the proposal back to the roadmap and stable step ID.
+Work excluded as a later change but required for the initiative's operation or acceptance must
+be added as a dependency-bearing roadmap step in the same planning update. Optional deferrals
+need a reason and reconsideration trigger. A roadmap does not replace this change's DoD or
+permit rewriting approved requirements without the normal approval process.
+
 ## Intent before design
 
 When the request does not yet fix the problem being solved, the outcome the user expects and the scope edge, settle those first: one question at a time, each with your recommendation, because every answer changes what is worth asking next. Do this before the spec size triage, the pre-author MCP checks and any drafting. A request that already fixes all three skips this step. The batched `CONFUSION` rounds of *Propose-phase clarification discipline* are for architectural decisions once intent is fixed. A user who wants to think the change through before proposing goes to `/opsx:explore`.

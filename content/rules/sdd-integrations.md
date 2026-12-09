@@ -32,6 +32,34 @@ Layout, spec format, delta format, and the full workflow are described in the wo
 
 Read those two files before writing or editing OpenSpec artifacts. [`openspec/README.md`](../../openspec/README.md) is an overview for people (layout, slash commands, refresh policy) and is not required reading.
 
+## Multi-change initiatives
+
+For an initiative spanning independently verifiable deliveries, use the `openspec-roadmap` skill
+and the project's `openspec/roadmaps/README.md` when present. A roadmap owns overall outcome,
+scope and dependencies; linked changes keep their own requirements, tasks and DoD. It is not
+required for a single change and never authorizes automatic execution of all steps. Propose and
+apply/archive reconcile roadmap links and dependencies through their phase rules.
+
+## Persistent tests, independent of changes
+
+This contract applies whether the parent implements directly or delegates. Maintain persistent
+executable tests, reusable fixtures and test helpers in the project's established test suite,
+outside `openspec/changes/` (including its archive). If no suite convention exists, use
+`openspec/tests/<capability>/`, aligned with `openspec/specs/` capability names. Do not duplicate
+or relocate an existing suite just to fit OpenSpec; record its canonical location in project docs.
+
+A change's `test-plan.md` maps requirements/scenario IDs to canonical tests and records acceptance
+evidence; it does not contain copies of test code or another independent test inventory. Update
+existing tests with the implementation and add missing regression coverage in the shared suite.
+Tests describe current supported behaviour; historical acceptance results describe the revision
+actually checked, not proof that the current suite passed on that older revision.
+
+Archive moves planning artifacts, never the canonical suite. Check references at the new depth.
+Keep one-off diagnostic scripts and disposable logs/builds in the project's temporary area unless
+explicitly promoted into maintained regression tests. Shared storage does not permit shared mutable
+state: scenarios require isolated data/identities and explicit prepare/cleanup within authorization.
+Do not mass-migrate historical tests or change suite tooling solely to adopt this convention.
+
 ## Full-cycle Definition of Done
 
 When a full-cycle change runs through OpenSpec, `propose → apply → archive` means specify → implement, verify and review → archive, and the artifacts carry the contract of `verification-delivery.md → Full-cycle Definition of Done`: criteria with expected-vs-actual evidence, the hard gates on the final state, the final review, statuses `passed` / `failed` / `blocked/unverified` / `waived by user`, waivers only from the user. The contract applies whether the parent implements directly or delegates. Propose writes it into the artifacts (`sdd-propose.md → Specify completion before apply`); apply is complete only when it is satisfied (`sdd-apply.md → Apply until DoD is satisfied`). A full-cycle **behaviour** change without OpenSpec artifacts follows `verification-delivery.md` directly and keeps the same scenario plan and evidence in the plan the user approved — it never creates an `openspec/changes/` folder just to hold them (`content/skills/1c-change-accept/SKILL.md`); a full-cycle change without runtime behaviour (documentation, policy wording) needs no scenario plan. Quick-fix and docs-fix keep their own triage gates.

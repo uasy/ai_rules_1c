@@ -96,6 +96,13 @@ orchestrator and the user.
 
 ## Tests
 
+Persistent-test ownership is a general SDD contract, not an agent-only convention:
+`content/rules/sdd-integrations.md → Persistent tests, independent of changes`. Preserve the
+project's existing canonical suite instead of duplicating or relocating it. Paths below describe
+the default OpenSpec layout; adapt them to the established suite when different. Tools that
+require this layout are applicable only when the project uses it; do not claim their coverage
+check ran on an unsupported layout.
+
 Tests live in `openspec/tests/<capability>/`, under the same capability names as `openspec/specs/`,
 and accumulate the way requirements do. **The layout, the test types, the naming and the shape of a
 capability README are the project's convention in `openspec/tests/README.md`** when the project has

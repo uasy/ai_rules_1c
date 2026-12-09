@@ -107,6 +107,21 @@ invisible until the run: the manager shows a dialog, the protocol stays empty, a
 the tested base is clean. The check names the module and the line instead (it needs an X server;
 without `DISPLAY` the builder says it was skipped).
 
+### Platform working directories and Designer diagnostics
+
+The builder gives each file-infobase `ibcmd` operation a temporary `--data` directory,
+separate from the infobase and from a running server's working data. It removes that directory
+after the operation. Use the actual platform directory in `PLATFORM_PATH`, not a shim that
+appends another `--data` argument.
+
+Designer normally inherits `HOME`. To diagnose a user-profile startup problem, explicitly set
+`UI_TEST_DESIGNER_HOME` in the environment or `.dev.env` to a dedicated directory (relative paths
+are resolved against the project root). Only the Designer child receives this override; test
+clients and other processes retain their environment. It changes the settings/license lookup
+context, so do not enable it as a routine prerequisite or copy credentials into it blindly.
+A missing result or a non-zero Designer exit fails the build; the diagnostic includes its exit
+code, captured output and expected log/result paths. A missing result is not a syntax verdict.
+
 ## Run
 
 ```bash

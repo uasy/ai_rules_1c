@@ -17,6 +17,24 @@ changes/<change-name>/
         └── spec.md
 ```
 
+## Test ownership
+
+Persistent executable tests, reusable fixtures and test helpers live in the project's shared
+suite, not in this change or its archive. Without an existing suite convention, use
+[`openspec/tests/<capability>/`](../tests/README.md). Do not duplicate or relocate an existing suite.
+The change's `test-plan.md` links scenario IDs and requirements to those canonical tests and
+records evidence for the checked revision. Update the shared tests with the implementation;
+archive only the change artifacts and check their links at the new depth. Temporary diagnostic
+scripts and disposable run artifacts follow the project's temporary-storage policy.
+
+## Roadmap-linked changes
+
+When this change belongs to a [roadmap](../roadmaps/README.md), its proposal links back to the
+initiative and stable step ID. Before proposing or applying, reconcile scope, dependencies and
+verification readiness with the map. Required follow-up work must not disappear into “out of
+scope”: track it as a roadmap step. After archive, update the roadmap link and evidence-backed
+state; completing a change does not by itself establish initiative acceptance.
+
 ## Delta spec format
 
 Delta specs use three top-level sections to describe changes relative to the
@@ -67,6 +85,10 @@ delta requirements/scenarios, applicable gates, agent-executed behavioural check
 and final review. Each delta requirement carries its verification method and
 expected outcome inside the requirement block (see the
 [spec template](../specs/README.md)). Specify required test data/environment.
+
+The acceptance plan follows the [development and test environment](../README.md#development-and-test-environment):
+include standalone-server readiness, application of the revision under test and publication
+availability for checks that use it.
 
 For a full-cycle behaviour change the scenario plan above is required, and acceptance runs before delivery and archive (`content/skills/1c-change-accept/SKILL.md`); a project that does not use OpenSpec keeps the same plan in its own approved plan instead of creating a change folder. Acceptance/regression scenarios are optional for a non-behaviour change and required for a runtime-behaviour one, where the plan above is written before implementation. The default route is the project's own: a saved TestClient scenario
 (`content/skills/1c-ui-testing/SKILL.md`), with server steps through

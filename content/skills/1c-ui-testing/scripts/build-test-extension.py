@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTENSION_SOURCES = os.path.join(os.path.dirname(SCRIPT_DIR), 'extension')
@@ -204,8 +205,11 @@ TOOLS = os.path.join(os.path.dirname(os.path.dirname(SCRIPT_DIR)), '1c-metadata-
 def ibcmd(*command):
     """ibcmd against the manager file infobase (--db-path)."""
     split = 3 if command[:2] == ('infobase', 'config') else 2
-    run = subprocess.run([IBCMD] + list(command[:split]) + [f'--db-path={BASE}'] + list(command[split:]),
-                         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
+    # Local: isolate ibcmd's working data from other file-base and server operations.
+    with tempfile.TemporaryDirectory(prefix='ibcmd-', dir=os.path.dirname(BASE)) as data:
+        run = subprocess.run([IBCMD] + list(command[:split])
+                             + [f'--db-path={BASE}', f'--data={data}'] + list(command[split:]),
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
     if run.returncode:
         sys.exit(f'{" ".join(command[:split + 1])}: exit {run.returncode}\n' + (run.stdout + run.stderr)[-800:])
     return run.stdout + run.stderr
@@ -217,11 +221,28 @@ def designer(*arguments, name='operation'):
     for path in (log, result):
         if os.path.exists(path):
             os.remove(path)
-    subprocess.run([V8, 'DESIGNER', '/F', BASE, '/DisableStartupMessages', *arguments,
-                    '/Out', log, '/DumpResult', result],
-                   capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
-    verdict = open(result, encoding='utf-8-sig').read().strip() if os.path.exists(result) else ''
-    output = open(log, encoding='utf-8-sig', errors='replace').read().strip() if os.path.exists(log) else ''
+    child_env = os.environ.copy()
+    # Local: opt in explicitly; never silently replace the user's license/settings home.
+    home = os.environ.get('UI_TEST_DESIGNER_HOME') or env.get('UI_TEST_DESIGNER_HOME')
+    if home:
+        home = os.path.abspath(os.path.join(ROOT, home))
+        os.makedirs(home, exist_ok=True)
+        child_env['HOME'] = home
+    run = subprocess.run([V8, 'DESIGNER', '/F', BASE, '/DisableStartupMessages', *arguments,
+                         '/Out', log, '/DumpResult', result], env=child_env,
+                        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
+    verdict, output = '', ''
+    if os.path.exists(result):
+        with open(result, encoding='utf-8-sig') as handle:
+            verdict = handle.read().strip()
+    if os.path.exists(log):
+        with open(log, encoding='utf-8-sig', errors='replace') as handle:
+            output = handle.read().strip()
+    if not verdict or run.returncode:
+        output += (f'\nDesigner exit {run.returncode}; log: {log}; result: {result}\n'
+                   + run.stdout + run.stderr)[-3000:]
+        if run.returncode:
+            verdict = ''
     return verdict, output
 
 

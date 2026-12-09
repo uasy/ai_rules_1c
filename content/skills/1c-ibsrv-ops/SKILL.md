@@ -87,8 +87,10 @@ not start a second server around it and do not kill a pid guessed from a port.
 
 1. **Before anything that uses the infobase** — `ibsrv.py status`. A server that is not running is
    reported to the operator, not started behind their back on a machine that is not yours.
-2. **Before a run with clients** — `ib-sessions.py auto list`, and `terminate-all` when leftovers
-   are there: their licenses are what the next client is refused.
+2. **Before a run with clients** — `ib-sessions.py auto list`: leftovers can hold the licenses
+   needed by the next client. Existing sessions are not automatically test leftovers. Terminate
+   identified leftovers only with operator authorization; `terminate-all` requires authorization
+   covering every session in this infobase. The UI runner cleans up sessions created during its run.
 3. **After loading a configuration or an extension** — `ibsrv.py restart`: sessions cache metadata,
    and then the data update, which `config apply` does not do ([docs/setup.md](docs/setup.md)).
 4. **Before Designer, `ibcmd` offline or a `/F` client** — `ibsrv.py stop`: the server holds the

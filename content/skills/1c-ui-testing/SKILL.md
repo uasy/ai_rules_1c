@@ -79,7 +79,10 @@ code navigation actually answer.
 - **Leftover sessions block a run.** A client that was killed leaves its session alive: it holds a
   license, and with a file infobase it holds the base itself — the test client then never connects,
   1C processes live with no window and no protocol. List and terminate them before blaming the
-  scenario (`1c-ibsrv-ops/scripts/ib-sessions.py auto list | terminate-all`).
+  scenario (`1c-ibsrv-ops/scripts/ib-sessions.py auto list`). The runner cleans up sessions created
+  during its run; pre-existing sessions are not assumed to be abandoned. Terminate identified test
+  leftovers only with operator authorization; `terminate-all` requires authorization covering every
+  session in that infobase.
 
 ## Step 1 — start the test client
 
@@ -343,6 +346,9 @@ changed: match the exact key being edited rather than the first occurrence of a 
 value may sit in a comment line), and require the effect itself (a non-empty change plan, a new
 value read back by query), not just the absence of an error. Run every new scenario once against
 a deliberately wrong expectation and make sure exactly the affected steps turn `[FAIL]`.
+A failed observation method is not permission to weaken the criterion: a window title or table
+presence does not prove a specific message, record identity or persisted result. Repair the
+observation, or report the criterion unverified; never substitute the first available row.
 
 Screenshots (`import -window root`) are the last resort, and needing them is a signal that step 3's
 `Попытка/Исключение` rule was not followed: a scenario that reports its own failures never leaves

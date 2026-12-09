@@ -8,6 +8,16 @@ category: integrations
 
 Router, artifact ownership and the Definition of Done contract — `content/rules/sdd-integrations.md`. Propose-phase rules (authoring artifacts, MCP evidence for spec facts) live in `content/rules/sdd-propose.md` and are not needed while applying.
 
+## Linked roadmap
+
+For a roadmap-linked change, verify prerequisite delivery evidence and agreement between the
+proposal's dependencies and its roadmap row before apply. A roadmap order or ready state is not
+execution authorization. Report conflicts without silently changing approved scope. After delivery
+or archive, reconcile the row's evidence-backed state and change link, including the archive path;
+partial archived work is not delivered. Check that necessary follow-up work remains tracked.
+Completing this change does not complete the initiative: its end-to-end and operational acceptance
+criteria remain separate (`openspec-roadmap` skill).
+
 ## Apply until DoD is satisfied
 
 1. Read the DoD and linked specs along with the CLI context. Include outstanding verification in the execution plan even when every implementation task is checked. CLI `all_done` and completed checkboxes describe task tracking; they are not evidence that DoD passed. Inspect current evidence before emitting completion or suggesting archive.
